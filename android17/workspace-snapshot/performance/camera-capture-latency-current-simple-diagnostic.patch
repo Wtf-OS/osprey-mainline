@@ -1,0 +1,53 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -9,6 +9,7 @@
+ #include "osprey_crop.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cmath>
+ #include <cstdlib>
+ #include <iterator>
+@@ -2148,6 +2149,8 @@
+ 
+ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlList *controls)
+ {
++	const auto latencyStart = std::chrono::steady_clock::now();
++	auto latencyPhase = [&](const char *phase) { LOG(SimplePipeline, Info) << "Capture start latency " << phase << " us=" << std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - latencyStart).count(); };
+ 	SimpleCameraData *data = cameraData(camera);
+     data->flashSequence_ = UINT32_MAX;
+     data->flashStart_ = 0;
+@@ -2206,6 +2209,8 @@
+ 		return ret;
+ 	}
+ 
++
++	latencyPhase("allocated");
+ 	video->bufferReady.connect(data, &SimpleCameraData::imageBufferReady);
+ 
+ 	data->delayedCtrls_->reset();
+@@ -2245,12 +2250,16 @@
+ 			return ret;
+ 		}
+ 
++	latencyPhase("stream-and-isp-started");
++
+ 		/* Queue all internal buffers for capture. */
+ 		if (!data->rawStream_)
+ 			for (std::unique_ptr<FrameBuffer> &buffer : data->conversionBuffers_)
+ 				video->queueBuffer(buffer.get());
+ 	}
+ 
++
++	latencyPhase("raw-queued");
+ 
+ 	const bool restoreFocus = data->focusState_ == controls::AfStateFocused;
+ 	data->focusWindow_ = {};
+@@ -2295,6 +2304,7 @@
+         }
+     }
+ 
++	latencyPhase("ready");
+ 	return 0;
+ }
+ 

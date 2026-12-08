@@ -1,0 +1,106 @@
+diff --git a/drivers/media/platform/qcom/venus/venc.c b/drivers/media/platform/qcom/venus/venc.c
+index bf53267cb..d58f2efd9 100644
+--- a/drivers/media/platform/qcom/venus/venc.c
++++ b/drivers/media/platform/qcom/venus/venc.c
+@@ -611,6 +611,8 @@ static int venc_pm_get(struct venus_inst *inst)
+ 	ret = pm_runtime_resume_and_get(dev);
+ 	mutex_unlock(&core->pm_lock);
+ 
++	if (ret < 0)
++		dev_err(core->dev, "encoder runtime resume failed: %d\n", ret);
+ 	return ret < 0 ? ret : 0;
+ }
+ 
+@@ -724,15 +726,18 @@ static int venc_set_properties(struct venus_inst *inst)
+ 		if (ret)
+ 			return ret;
+ 
+-		ptype = HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8;
+-		h264_transform.enable_type = 0;
+-		if (ctr->profile.h264 == V4L2_MPEG_VIDEO_H264_PROFILE_HIGH ||
+-		    ctr->profile.h264 == V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_HIGH)
+-			h264_transform.enable_type = ctr->h264_8x8_transform;
++		/* The 8x8-transform property exists only in HFI 4.x/6.x. */
++		if (IS_V4(inst->core) || IS_V6(inst->core)) {
++			ptype = HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8;
++			h264_transform.enable_type = 0;
++			if (ctr->profile.h264 == V4L2_MPEG_VIDEO_H264_PROFILE_HIGH ||
++			    ctr->profile.h264 == V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_HIGH)
++				h264_transform.enable_type = ctr->h264_8x8_transform;
+ 
+-		ret = hfi_session_set_property(inst, ptype, &h264_transform);
+-		if (ret)
+-			return ret;
++			ret = hfi_session_set_property(inst, ptype, &h264_transform);
++			if (ret)
++				return ret;
++		}
+ 
+ 		if (ctr->layer_bitrate) {
+ 			unsigned int i;
+@@ -1028,39 +1033,48 @@ static int venc_set_properties(struct venus_inst *inst)
+ static int venc_init_session(struct venus_inst *inst)
+ {
+ 	int ret;
++	const char *stage = "session init";
+ 
+ 	ret = venus_helper_session_init(inst);
+ 	if (ret == -EALREADY)
+ 		return 0;
+-	else if (ret)
++	else if (ret) {
++		dev_err(inst->core->dev, "encoder session init failed: %d\n", ret);
+ 		return ret;
++	}
+ 
++	stage = "stride";
+ 	ret = venus_helper_set_stride(inst, inst->out_width,
+ 				      inst->out_height);
+ 	if (ret)
+ 		goto deinit;
+ 
++	stage = "input resolution";
+ 	ret = venus_helper_set_input_resolution(inst, inst->width,
+ 						inst->height);
+ 	if (ret)
+ 		goto deinit;
+ 
++	stage = "output resolution";
+ 	ret = venus_helper_set_output_resolution(inst, inst->width,
+ 						 inst->height,
+ 						 HFI_BUFFER_OUTPUT);
+ 	if (ret)
+ 		goto deinit;
+ 
++	stage = "color format";
+ 	ret = venus_helper_set_color_format(inst, inst->fmt_out->pixfmt);
+ 	if (ret)
+ 		goto deinit;
+ 
++	stage = "encoder properties";
+ 	ret = venc_set_properties(inst);
+ 	if (ret)
+ 		goto deinit;
+ 
+ 	return 0;
+ deinit:
++	dev_err(inst->core->dev, "encoder %s failed: %d\n", stage, ret);
+ 	hfi_session_deinit(inst);
+ 	return ret;
+ }
+diff --git a/drivers/media/platform/qcom/venus/venc_ctrls.c b/drivers/media/platform/qcom/venus/venc_ctrls.c
+index 4d36c44f9..433fc688d 100644
+--- a/drivers/media/platform/qcom/venus/venc_ctrls.c
++++ b/drivers/media/platform/qcom/venus/venc_ctrls.c
+@@ -542,8 +542,9 @@ int venc_ctrl_init(struct venus_inst *inst)
+ 	v4l2_ctrl_new_std(&inst->ctrl_handler, &venc_ctrl_ops,
+ 			  V4L2_CID_MPEG_VIDEO_H264_I_FRAME_MIN_QP, 1, 51, 1, 1);
+ 
+-	v4l2_ctrl_new_std(&inst->ctrl_handler, &venc_ctrl_ops,
+-			  V4L2_CID_MPEG_VIDEO_H264_8X8_TRANSFORM, 0, 1, 1, 1);
++	if (IS_V4(inst->core) || IS_V6(inst->core))
++		v4l2_ctrl_new_std(&inst->ctrl_handler, &venc_ctrl_ops,
++				  V4L2_CID_MPEG_VIDEO_H264_8X8_TRANSFORM, 0, 1, 1, 1);
+ 
+ 	v4l2_ctrl_new_std(&inst->ctrl_handler, &venc_ctrl_ops,
+ 			  V4L2_CID_MPEG_VIDEO_H264_P_FRAME_MIN_QP, 1, 51, 1, 1);

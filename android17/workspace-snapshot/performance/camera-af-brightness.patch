@@ -1,0 +1,70 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -402,6 +402,9 @@
+     bool focusLocal_ = false;
+     int focusStart_ = 0;
+     double focusPreviousScore_ = -1;
++    double focusBrightnessMean_ = 0;
++    unsigned int focusBrightnessSamples_ = 0;
++    uint64_t focusBrightnessDeadline_ = 0;
+ 	int focusBestPosition_ = 0;
+ 	double focusBestScore_ = -1;
+ 
+@@ -1233,6 +1236,9 @@
+             focusBestPosition_ = focusStart_;
+             focusBestScore_ = -1;
+             focusSettling_ = false;
++            focusBrightnessMean_ = 0;
++            focusBrightnessSamples_ = 0;
++            focusBrightnessDeadline_ = 0;
+             timespec now;
+             clock_gettime(CLOCK_MONOTONIC, &now);
+             focusValidAfter_ = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec + 150000000ULL;
+@@ -1288,6 +1294,27 @@
+             ++count;
+         }
+     }
++    if (focusStep_ == 64 && focusScanPosition_ == 0 && focusBestScore_ < 0) {
++        const double mean = light / std::max(1U, count);
++        if (!focusBrightnessDeadline_)
++            focusBrightnessDeadline_ = nowNs + 2000000000ULL;
++        // NV12 black is 16; near-black frames cannot provide reliable contrast.
++        // shortcut: luma stability approximates AE convergence until soft ISP exposes AeState.
++        if (mean > 20 && focusBrightnessMean_ > 20 &&
++            std::abs(mean - focusBrightnessMean_) <= focusBrightnessMean_ * 0.1)
++            ++focusBrightnessSamples_;
++        else
++            focusBrightnessSamples_ = 0;
++        focusBrightnessMean_ = mean;
++        if (focusBrightnessSamples_ < 3) {
++            if (nowNs >= focusBrightnessDeadline_) {
++                focusScanPosition_ = -1;
++                focusState_ = controls::AfStateFailed;
++            }
++            return;
++        }
++        LOG(SimplePipeline, Info) << "Osprey AF brightness settled mean-y " << mean;
++    }
+     const double score = gradient * count / std::max(1.0, light * light);
+     if (focusSettling_) {
+         focusScanPosition_ = -1;
+@@ -1314,6 +1341,9 @@
+             focusLocal_ = false;
+             focusStart_ = 0;
+             focusScanPosition_ = 0;
++            focusBrightnessMean_ = 0;
++            focusBrightnessSamples_ = 0;
++            focusBrightnessDeadline_ = 0;
+             focusEnd_ = 511;
+             focusStep_ = 64;
+             focusBestPosition_ = 0;
+@@ -2129,6 +2159,9 @@
+             data->focusStep_ = 64;
+             data->focusEnd_ = 511;
+             data->focusSettling_ = false;
++            data->focusBrightnessMean_ = 0;
++            data->focusBrightnessSamples_ = 0;
++            data->focusBrightnessDeadline_ = 0;
+             timespec now;
+             clock_gettime(CLOCK_MONOTONIC, &now);
+             data->focusValidAfter_ = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec + 1000000000ULL;

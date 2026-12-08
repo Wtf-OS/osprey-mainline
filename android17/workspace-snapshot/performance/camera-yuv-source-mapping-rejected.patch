@@ -1,0 +1,76 @@
+--- a/src/android/yuv/post_processor_yuv.h
++++ b/src/android/yuv/post_processor_yuv.h
+@@ -7,7 +7,10 @@
+ 
+ #pragma once
+ 
++#include <map>
++
+ #include "../post_processor.h"
++#include "libcamera/internal/mapped_framebuffer.h"
+ 
+ #include <libcamera/geometry.h>
+ 
+@@ -32,4 +35,5 @@
+ 	unsigned int destinationLength_[2] = {};
+ 	unsigned int sourceStride_[2] = {};
+ 	unsigned int destinationStride_[2] = {};
++	std::map<const libcamera::FrameBuffer *, libcamera::MappedFrameBuffer> sourceMappings_;
+ };
+--- a/src/android/yuv/post_processor_yuv.cpp
++++ b/src/android/yuv/post_processor_yuv.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "post_processor_yuv.h"
+ 
++#include <algorithm>
+ #include <chrono>
+ #include <optional>
+ 
+@@ -29,6 +30,7 @@
+ int PostProcessorYuv::configure(const StreamConfiguration &inCfg,
+ 				const StreamConfiguration &outCfg)
+ {
++	sourceMappings_.clear();
+ 	if (inCfg.pixelFormat != outCfg.pixelFormat) {
+ 		LOG(YUV, Error) << "Pixel format conversion is not supported"
+ 				<< " (from " << inCfg.pixelFormat
+@@ -65,17 +67,34 @@
+ 	}
+ 
+ 	std::optional<DmaSyncer> sourceSync{std::in_place, source.planes()[0].fd, DmaSyncer::SyncType::Read};
+-	const MappedFrameBuffer sourceMapped(&source, MappedFrameBuffer::MapFlag::Read);
+-	if (!sourceMapped.isValid()) {
++	std::optional<MappedFrameBuffer> temporaryMapping;
++	const MappedFrameBuffer *sourceMapped;
++	/* Only CameraStream-owned buffers persist across requests in this configuration. */
++	const bool persistent = streamBuffer->request &&
++		std::any_of(streamBuffer->request->buffers_.begin(), streamBuffer->request->buffers_.end(),
++			    [&](const auto &buffer) { return buffer.internalBuffer == &source; });
++	if (persistent) {
++		auto [it, inserted] = sourceMappings_.try_emplace(&source, &source, MappedFrameBuffer::MapFlag::Read);
++		(void)inserted;
++		sourceMapped = &it->second;
++		if (!sourceMapped->isValid()) {
++			sourceMappings_.erase(it);
++			sourceMapped = nullptr;
++		}
++	} else {
++		temporaryMapping.emplace(&source, MappedFrameBuffer::MapFlag::Read);
++		sourceMapped = &*temporaryMapping;
++	}
++	if (!sourceMapped || !sourceMapped->isValid()) {
+ 		LOG(YUV, Error) << "Failed to mmap camera frame buffer";
+ 		sourceSync.reset();
+ 		processComplete.emit(streamBuffer, PostProcessor::Status::Error);
+ 		return;
+ 	}
+ 
+-	int ret = libyuv::NV12Scale(sourceMapped.planes()[0].data(),
++	int ret = libyuv::NV12Scale(sourceMapped->planes()[0].data(),
+ 				    sourceStride_[0],
+-				    sourceMapped.planes()[1].data(),
++				    sourceMapped->planes()[1].data(),
+ 				    sourceStride_[1],
+ 				    sourceSize_.width, sourceSize_.height,
+ 				    destination->plane(0).data(),

@@ -1,0 +1,43 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -412,6 +412,7 @@
+     int focusEnd_ = 511;
+     bool focusSettling_ = false;
+     bool focusLocal_ = false;
++    bool focusLocalShifted_ = false;
+     int focusStart_ = 0;
+     double focusStartScore_ = -1;
+     double focusBrightnessMean_ = 0;
+@@ -1234,6 +1235,7 @@
+         focusExposureRestarts_ = 0;
+     }
+     if (!preserveWindow) {
++        focusLocalShifted_ = false;
+         focusLocal_ = focusState_ == controls::AfStateFocused &&
+                       focusBestScore_ > 0 && focusWindow_ == focusScanWindow_;
+         focusScanWindow_ = focusWindow_;
+@@ -1451,9 +1453,23 @@
+     CameraLens *lens = sensor_->focusLens();
+     const int previousPosition = focusScanPosition_;
+     if (focusScanPosition_ >= focusEnd_) {
++        const bool edgePeak = focusLocal_ &&
++            ((focusBestPosition_ == focusStart_ && focusStart_ > 0) ||
++             (focusBestPosition_ == focusEnd_ && focusEnd_ < 511));
++        // Try one adjacent local window before sweeping through the full lens range.
++        if (edgePeak && !focusLocalShifted_) {
++            const int centre = focusBestPosition_;
++            focusStart_ = std::max(0, centre - 48);
++            focusEnd_ = std::min(511, centre + 48);
++            focusScanPosition_ = focusStart_;
++            focusStartScore_ = -1;
++            focusBestPosition_ = focusStart_;
++            focusBestScore_ = -1;
++            focusLocalShifted_ = true;
++            LOG(SimplePipeline, Info) << "Osprey AF adjacent window " << focusStart_ << ".." << focusEnd_;
+         // Compare this scan's peak with its own edges, not contrast from a different scene.
+         // shortcut: 5% prominence; recalibrate against moving low-texture scenes.
+-        if (focusLocal_ &&
++        } else if (focusLocal_ &&
+             ((focusBestPosition_ == focusStart_ && focusStart_ > 0) ||
+              (focusBestPosition_ == focusEnd_ && focusEnd_ < 511) ||
+              focusBestScore_ <= std::max(focusStart_ > 0 ? focusStartScore_ : 0.0,

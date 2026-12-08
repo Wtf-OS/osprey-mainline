@@ -1,0 +1,92 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -23,6 +23,7 @@
+ #include <libyuv/planar_functions.h>
+ 
+ #include <libcamera/base/thread.h>
++#include <libcamera/base/utils.h>
+ 
+ #include <libcamera/formats.h>
+ #include <libcamera/control_ids.h>
+@@ -1093,6 +1094,15 @@
+ 	metadata.sequence = input->metadata().sequence;
+ 	metadata.timestamp = input->metadata().timestamp;
+ 
++	stats_->startFrame(frame);
++	auto complete = utils::scope_exit{ [&]() {
++		dmaSyncers.clear();
++		bench_.finishFrame();
++		stats_->finishFrame(frame, 0, metadata.status != FrameMetadata::FrameError);
++		outputBufferReady.emit(output);
++		inputBufferReady.emit(input);
++	} };
++
+ 	MappedFrameBuffer in(input, MappedFrameBuffer::MapFlag::Read);
+ 	MappedFrameBuffer out(output, MappedFrameBuffer::MapFlag::Write);
+ 	if (!in.isValid() || !out.isValid()) {
+@@ -1100,8 +1110,6 @@
+ 		metadata.status = FrameMetadata::FrameError;
+ 		return;
+ 	}
+-
+-	stats_->startFrame(frame);
+ 
+ 	workPendingMutex_.lock();
+ 	workPending_ = (1 << threads_.size()) - 1;
+@@ -1230,19 +1238,6 @@
+ 	for (unsigned int i = 0; i < out.planes().size(); ++i)
+ 		metadata.planes()[i].bytesused = out.planes()[i].size();
+ 
+-	dmaSyncers.clear();
+-
+-	/* Measure before emitting signals */
+-	bench_.finishFrame();
+-
+-	/*
+-	 * Buffer ids are currently not used, so pass zeros as its parameter.
+-	 *
+-	 * \todo Pass real bufferId once stats buffer passing is changed.
+-	 */
+-	stats_->finishFrame(frame, 0);
+-	outputBufferReady.emit(output);
+-	inputBufferReady.emit(input);
+ }
+ 
+ int DebayerCpu::start()
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -402,9 +402,9 @@
+  *
+  * This may only be called after a successful setWindow() call.
+  */
+-void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+-{
+-	bool valid = frame % kStatPerNumFrames == 0;
++void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId, bool frameValid)
++{
++	bool valid = frameValid && frame % kStatPerNumFrames == 0;
+ 
+ 	if (valid) {
+ 		sharedStats_->sum_ = RGB<uint64_t>({ 0, 0, 0 });
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -55,7 +55,7 @@
+ 	int configure(const StreamConfiguration &inputCfg, unsigned int statsBufferCount = 1);
+ 	void setWindow(const Rectangle &window);
+ 	void startFrame(uint32_t frame);
+-	void finishFrame(uint32_t frame, uint32_t bufferId);
++	void finishFrame(uint32_t frame, uint32_t bufferId, bool frameValid = true);
+ 	void processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input);
+ 
+ 	void processLine0(uint32_t frame, unsigned int y, const uint8_t *src[], unsigned int statsBufferIndex = 0)
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1233,6 +1233,8 @@
+ 
+ void SimpleCameraData::focusBuffer(FrameBuffer *buffer)
+ {
++    if (buffer->metadata().status != FrameMetadata::FrameSuccess)
++        return;
+     if (focusScanPosition_ < 0)
+         return;
+     const StreamConfiguration &cfg = streams_[0].configuration();

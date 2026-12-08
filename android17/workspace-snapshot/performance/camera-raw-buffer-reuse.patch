@@ -1,0 +1,95 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -374,6 +374,12 @@
+ 	unsigned int captureDiagnosticNoRequest_ = 0;
+ 	unsigned int captureDiagnosticSequence_ = 0;
+ 	std::vector<std::unique_ptr<FrameBuffer>> conversionBuffers_;
++    std::vector<std::unique_ptr<FrameBuffer>> retainedCaptureBuffers_;
++    std::vector<unsigned int> retainedCapturePlaneSizes_;
++    bool retainCaptureBuffers_ = false;
++    int allocateCaptureBuffers(DmaBufAllocator &heap,
++                               const std::vector<unsigned int> &sizes, bool retain);
++    void retainStoppedCaptureBuffers();
+ 	struct RequestOutputs {
+ 		Request *request;
+ 		std::map<const Stream *, FrameBuffer *> outputs;
+@@ -2159,15 +2165,58 @@
+         data->sensor_->focusLens()->close();
+     }
+ 
++    data->retainedCaptureBuffers_.clear();
++    data->retainedCapturePlaneSizes_.clear();
+     data->focusState_ = controls::AfStateIdle;
+     data->focusMode_ = controls::AfModeAuto;
+     data->focusPauseState_ = controls::AfPauseStateRunning;
+     data->focusReferenceScore_ = 0;
+ }
+ 
++int SimpleCameraData::allocateCaptureBuffers(DmaBufAllocator &heap,
++                                            const std::vector<unsigned int> &sizes,
++                                            bool retain)
++{
++    ASSERT(conversionBuffers_.empty());
++    uint64_t frameBytes = 0;
++    for (unsigned int size : sizes)
++        frameBytes += size;
++    // Keep at most one 48 MiB RAW set while this camera client remains open.
++    retainCaptureBuffers_ = retain && conversionBufferCount_ == 3 && frameBytes &&
++                            frameBytes <= (48ULL * 1024 * 1024) / 3;
++    if (retainCaptureBuffers_) {
++        if (retainedCapturePlaneSizes_ != sizes ||
++            retainedCaptureBuffers_.size() != conversionBufferCount_)
++            retainedCaptureBuffers_.clear();
++        retainedCapturePlaneSizes_ = sizes;
++        if (!retainedCaptureBuffers_.empty()) {
++            conversionBuffers_ = std::move(retainedCaptureBuffers_);
++            LOG(SimplePipeline, Info) << "Osprey reused RAW buffers bytes="
++                                      << frameBytes * conversionBufferCount_;
++            return conversionBufferCount_;
++        }
++    } else if (frameBytes > 4 * 1024 * 1024) {
++        retainedCaptureBuffers_.clear();
++        retainedCapturePlaneSizes_.clear();
++    }
++    return heap.exportBuffers(conversionBufferCount_, sizes, &conversionBuffers_);
++}
++
++void SimpleCameraData::retainStoppedCaptureBuffers()
++{
++    if (retainCaptureBuffers_ && conversionBuffers_.size() == conversionBufferCount_)
++        retainedCaptureBuffers_ = std::move(conversionBuffers_);
++    conversionBuffers_.clear();
++}
++
+ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlList *controls)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
++    data->retainCaptureBuffers_ = false;
++    if (data->rawStream_ || !data->useConversion_ || !data->swIsp_) {
++        data->retainedCaptureBuffers_.clear();
++        data->retainedCapturePlaneSizes_.clear();
++    }
+     data->flashSequence_ = UINT32_MAX;
+     data->flashStart_ = 0;
+     data->flashTorch_ = false;
+@@ -2201,8 +2250,9 @@
+ 				std::vector<unsigned int> sizes;
+ 				for (unsigned int i = 0; i < format.planesCount; ++i)
+ 					sizes.push_back(format.planes[i].size);
+-				ret = heap.exportBuffers(data->conversionBufferCount_, sizes,
+-							 &data->conversionBuffers_);
++                const bool retain = data->sensor_->model() == "s5k3m2" &&
++                    uint64_t(format.size.width) * format.size.height > 8000000;
++                ret = data->allocateCaptureBuffers(heap, sizes, retain);
+ 				if (ret >= 0)
+ 					ret = video->importBuffers(data->conversionBufferCount_);
+ 			}
+@@ -2350,7 +2400,7 @@
+ 
+ 	data->clearIncompleteRequests();
+ 	data->idleCaptureBuffers_ = {};
+-	data->conversionBuffers_.clear();
++    data->retainStoppedCaptureBuffers();
+ 
+ 	releasePipeline(data);
+ }

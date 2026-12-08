@@ -1,0 +1,11 @@
+--- a/src/android/yuv/post_processor_yuv.cpp
++++ b/src/android/yuv/post_processor_yuv.cpp
+@@ -85,6 +85,8 @@
+ 		temporaryMapping.emplace(&source, MappedFrameBuffer::MapFlag::Read);
+ 		sourceMapped = &*temporaryMapping;
+ 	}
++	if (source.metadata().sequence % 60 == 0)
++		LOG(YUV, Info) << "YUV mapping ownership persistent=" << persistent << " cached=" << sourceMappings_.size();
+ 	if (!sourceMapped || !sourceMapped->isValid()) {
+ 		LOG(YUV, Error) << "Failed to mmap camera frame buffer";
+ 		sourceSync.reset();

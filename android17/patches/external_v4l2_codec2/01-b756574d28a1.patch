@@ -1,0 +1,135 @@
+From b756574d28a1ef1090e39561b3f6285b5f5580e4 Mon Sep 17 00:00:00 2001
+From: MrBoombastic <contact@amroz.xyz>
+Date: Wed, 25 Nov 2026 13:45:55 +0100
+Subject: [PATCH] fix(v4l2): fit encoder buffers to msm8916 Venus
+
+Queue output buffers before STREAMON so the firmware registers them, size
+input and output planes from what Venus reports after REQBUFS, take the NV12
+chroma offset from the negotiated size, log failed QBUF details, and stop
+after a failed output block fetch.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ibcaf95c5a4dc4cebe294e7e846b6578166a81127
+---
+ components/EncodeComponent.cpp |  1 +
+ v4l2/V4L2Device.cpp            |  6 +++++-
+ v4l2/V4L2Encoder.cpp           | 32 +++++++++++++++++++++-----------
+ 3 files changed, 27 insertions(+), 12 deletions(-)
+
+diff --git a/components/EncodeComponent.cpp b/components/EncodeComponent.cpp
+index 65de283..a9ee9ef 100644
+--- a/components/EncodeComponent.cpp
++++ b/components/EncodeComponent.cpp
+@@ -819,6 +819,7 @@ void EncodeComponent::fetchOutputBlock(uint32_t size, std::unique_ptr<BitstreamB
+     if (status != C2_OK) {
+         ALOGE("Failed to fetch linear block (error: %d)", status);
+         reportError(status);
++        return;
+     }
+ 
+     *buffer = std::make_unique<BitstreamBuffer>(std::move(block), 0, size);
+diff --git a/v4l2/V4L2Device.cpp b/v4l2/V4L2Device.cpp
+index f8df182..63c4afb 100644
+--- a/v4l2/V4L2Device.cpp
++++ b/v4l2/V4L2Device.cpp
+@@ -946,7 +946,11 @@ bool V4L2Queue::queueBuffer(struct v4l2_buffer* v4l2Buffer) {
+ 
+     int ret = mDevice->ioctl(VIDIOC_QBUF, v4l2Buffer);
+     if (ret) {
+-        ALOGEQ("VIDIOC_QBUF failed");
++        ALOGEQ("VIDIOC_QBUF failed: errno=%d (%s), index=%u, planes=%u, "
++               "length=%u, used=%u, offset=%u, fd=%d", errno, strerror(errno),
++               v4l2Buffer->index, v4l2Buffer->length,
++               v4l2Buffer->m.planes[0].length, v4l2Buffer->m.planes[0].bytesused,
++               v4l2Buffer->m.planes[0].data_offset, v4l2Buffer->m.planes[0].m.fd);
+         return false;
+     }
+ 
+diff --git a/v4l2/V4L2Encoder.cpp b/v4l2/V4L2Encoder.cpp
+index 730827c..1788da1 100644
+--- a/v4l2/V4L2Encoder.cpp
++++ b/v4l2/V4L2Encoder.cpp
+@@ -8,6 +8,7 @@
+ #include <v4l2_codec2/v4l2/V4L2Encoder.h>
+ 
+ #include <stdint.h>
++#include <algorithm>
+ #include <optional>
+ #include <vector>
+ 
+@@ -335,6 +336,11 @@ void V4L2Encoder::handleEncodeRequest() {
+     }
+     mEncodeRequests.pop();
+ 
++    // Queue all output buffers before STREAMON for static firmware registration.
++    while (mOutputQueue->freeBuffersCount() > 0) {
++        if (!enqueueOutputBuffer()) return;
++    }
++
+     // Start streaming and polling on the input and output queue if required.
+     if (!mInputQueue->isStreaming()) {
+         ALOG_ASSERT(!mOutputQueue->isStreaming());
+@@ -346,11 +352,6 @@ void V4L2Encoder::handleEncodeRequest() {
+         startDevicePoll();
+     }
+ 
+-    // Queue buffers on output queue. These buffers will be used to store the encoded bitstream.
+-    while (mOutputQueue->freeBuffersCount() > 0) {
+-        if (!enqueueOutputBuffer()) return;
+-    }
+-
+     // Drain the encoder if requested.
+     if (end_of_stream) {
+         handleDrainRequest();
+@@ -503,9 +504,11 @@ bool V4L2Encoder::configureInputFormat(VideoPixelFormat inputFormat, uint32_t st
+         return false;
+     }
+ 
+-    // Calculate the input coded size from the format.
+-    // TODO(dstaessens): How is this different from mInputLayout->coded_size()?
+-    mInputCodedSize = V4L2Device::allocatedSizeFromV4L2Format(*format);
++    // Venus includes trailing allocation padding in NV12 sizeimage.
++    // The negotiated dimensions determine the chroma offset.
++    mInputCodedSize = format->fmt.pix_mp.pixelformat == V4L2_PIX_FMT_NV12
++                              ? mInputLayout->mCodedSize
++                              : V4L2Device::allocatedSizeFromV4L2Format(*format);
+ 
+     // Configuring the input format might cause the output buffer size to change.
+     auto outputFormat = mOutputQueue->getFormat();
+@@ -796,7 +799,9 @@ bool V4L2Encoder::enqueueInputBuffer(std::unique_ptr<InputFrame> frame) {
+         buffer->setPlaneDataOffset(0, planes[0].mOffset);
+         bytesUsed += planes[0].mOffset;
+         // Workaround: filling length should not be needed. This is a bug of videobuf2 library.
+-        buffer->setPlaneSize(0, bytesUsed);
++        // sizeimage includes driver padding beyond the pixel payload.
++        buffer->setPlaneSize(0, std::max(bytesUsed,
++                mInputLayout->mPlanes[0].mSize + planes[0].mOffset));
+         buffer->setPlaneBytesUsed(0, bytesUsed);
+         // We only have one memory plane so we shall submit only one FD. The others are duplicates
+         // of the first one anyway.
+@@ -804,7 +809,10 @@ bool V4L2Encoder::enqueueInputBuffer(std::unique_ptr<InputFrame> frame) {
+     }
+ 
+     if (!std::move(*buffer).queueDMABuf(fds)) {
+-        ALOGE("Failed to queue input buffer using QueueDMABuf");
++        ALOGE("Failed to queue input buffer using QueueDMABuf: coded=%dx%d, "
++              "allocation=%zu, sourceStride=%u, sourceSize=%zu",
++              mInputLayout->mCodedSize.width, mInputLayout->mCodedSize.height,
++              mInputLayout->mPlanes[0].mSize, planes[0].mStride, planes[0].mSize);
+         onError();
+         return false;
+     }
+@@ -832,7 +840,9 @@ bool V4L2Encoder::enqueueOutputBuffer() {
+     }
+ 
+     std::unique_ptr<BitstreamBuffer> bitstreamBuffer;
+-    mFetchOutputBufferCb.Run(mOutputBufferSize, &bitstreamBuffer);
++    // REQBUFS can raise the size required by firmware beyond S_FMT's sizeimage.
++    mFetchOutputBufferCb.Run(base::checked_cast<uint32_t>(std::max<size_t>(
++            mOutputBufferSize, buffer->getPlaneSize(0))), &bitstreamBuffer);
+     if (!bitstreamBuffer) {
+         ALOGE("Failed to fetch output block");
+         onError();
+-- 
+2.47.3
+

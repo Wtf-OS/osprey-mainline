@@ -1,0 +1,72 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -40,6 +40,35 @@
+ #include "libcamera/internal/mapped_framebuffer.h"
+ 
+ namespace libcamera {
++
++static int colourToNv12(uint8_t *rgb, int rgbStride, uint8_t *y, int yStride,
++			uint8_t *uv, int uvStride, int width, int height, bool colourBoost)
++{
++	if (!rgb || !y || !uv || width <= 0 || height <= 0)
++		return -EINVAL;
++	if (!colourBoost)
++		return libyuv::ARGBToNV12(rgb, rgbStride, y, yStride, uv, uvStride, width, height);
++
++	// shortcut: saturation is uncalibrated; replace after sensor CCM measurements.
++	static constexpr int8_t matrix[] = {
++		74, -7, -3, 0, -1, 69, -4, 0,
++		-1, -7, 72, 0, 0, 0, 0, 64,
++	};
++	// Keep corrected RGB rows hot instead of rereading a full intermediate image.
++	for (int row = 0; row < height; row += 2) {
++		uint8_t *source = rgb + size_t(row) * rgbStride;
++		const int rows = std::min(2, height - row);
++		int ret = libyuv::ARGBColorMatrix(source, rgbStride, source, rgbStride,
++						matrix, width, rows);
++		if (ret)
++			return ret;
++		ret = libyuv::ARGBToNV12(source, rgbStride, y + size_t(row) * yStride, yStride,
++					uv + size_t(row / 2) * uvStride, uvStride, width, rows);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
+ 
+ static void smoothLumaRow(uint8_t *original, const uint8_t *smooth, size_t width)
+ {
+@@ -1152,20 +1181,6 @@
+     const int noiseMode = output->request() ?
+         output->request()->controls().get(controls::draft::NoiseReductionMode).value_or(controls::draft::NoiseReductionModeFast) :
+         controls::draft::NoiseReductionModeFast;
+-	if (nv12Output_ && colourBoost_) {
+-		// Mild saturation with exact neutral row sums; NEON avoids a slow scalar CCM.
+-		// ponytail: replace this visual adjustment with a measured sensor CCM later.
+-		static constexpr int8_t matrix[] = {
+-			74, -7, -3, 0, -1, 69, -4, 0,
+-			-1, -7, 72, 0, 0, 0, 0, 64,
+-		};
+-		if (libyuv::ARGBColorMatrix(rgbBuffer_.data(), outputConfig_.stride,
+-					  rgbBuffer_.data(), outputConfig_.stride, matrix,
+-					  window_.width, window_.height)) {
+-			metadata.status = FrameMetadata::FrameError;
+-			return;
+-		}
+-	}
+ 
+ 	if (nv12Output_) {
+ 		const size_t ySize = nv12Stride_ * window_.height;
+@@ -1190,9 +1205,9 @@
+ 					std::fill(uv + row * nv12Stride_ + uvWidth,
+ 						  uv + (row + 1) * nv12Stride_, 128);
+ 			/* DRM XRGB8888 stores B,G,R,X bytes, matching libyuv ARGB. */
+-			int ret = libyuv::ARGBToNV12(rgbBuffer_.data(), outputConfig_.stride,
+-						  y, nv12Stride_, uv, nv12Stride_,
+-						  window_.width, window_.height);
++			int ret = colourToNv12(rgbBuffer_.data(), outputConfig_.stride,
++						 y, nv12Stride_, uv, nv12Stride_,
++						 window_.width, window_.height, colourBoost_);
+ 			if (ret)
+ 				metadata.status = FrameMetadata::FrameError;
+ 			else if (chromaDenoise_ && noiseMode != controls::draft::NoiseReductionModeOff) {

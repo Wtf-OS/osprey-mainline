@@ -1,0 +1,43 @@
+--- a/src/com/android/camera/util/ExifUtil.java
++++ b/src/com/android/camera/util/ExifUtil.java
+@@ -167,12 +167,34 @@
+         Float focalLength = result.get(CaptureResult.LENS_FOCAL_LENGTH);
+         addExifTag(ExifInterface.TAG_FOCAL_LENGTH, rational(focalLength, FOCAL_LENGTH_PRECISION));
+ 
+-        // Flash mode
+-        Integer flashMode = result.get(CaptureResult.FLASH_MODE);
+-        if (flashMode == CaptureResult.FLASH_MODE_OFF) {
+-            addExifTag(ExifInterface.TAG_FLASH, ExifInterface.Flash.DID_NOT_FIRE);
+-        } else {
+-            addExifTag(ExifInterface.TAG_FLASH, ExifInterface.Flash.FIRED);
++        // Requested mode does not prove that the light fired.
++        Integer flashState = result.get(CaptureResult.FLASH_STATE);
++        if (flashState != null) {
++            short flash = ExifInterface.Flash.DID_NOT_FIRE;
++            if (flashState == CaptureResult.FLASH_STATE_UNAVAILABLE) {
++                flash = ExifInterface.Flash.FUNCTION_NO_FUNCTION;
++            } else {
++                if (flashState == CaptureResult.FLASH_STATE_FIRED ||
++                        flashState == CaptureResult.FLASH_STATE_PARTIAL) {
++                    flash |= ExifInterface.Flash.FIRED;
++                }
++                Integer aeMode = result.get(CaptureResult.CONTROL_AE_MODE);
++                Integer flashMode = result.get(CaptureResult.FLASH_MODE);
++                if (aeMode != null && (aeMode == CaptureResult.CONTROL_AE_MODE_ON_AUTO_FLASH ||
++                        aeMode == CaptureResult.CONTROL_AE_MODE_ON_AUTO_FLASH_REDEYE)) {
++                    flash |= ExifInterface.Flash.MODE_AUTO_MODE;
++                    if (aeMode == CaptureResult.CONTROL_AE_MODE_ON_AUTO_FLASH_REDEYE) {
++                        flash |= ExifInterface.Flash.RED_EYE_REDUCTION_SUPPORT;
++                    }
++                } else if ((aeMode != null && aeMode == CaptureResult.CONTROL_AE_MODE_ON_ALWAYS_FLASH) ||
++                        (flashMode != null && (flashMode == CaptureResult.FLASH_MODE_SINGLE ||
++                                flashMode == CaptureResult.FLASH_MODE_TORCH))) {
++                    flash |= ExifInterface.Flash.MODE_COMPULSORY_FLASH_FIRING;
++                } else if (flashMode != null && flashMode == CaptureResult.FLASH_MODE_OFF) {
++                    flash |= ExifInterface.Flash.MODE_COMPULSORY_FLASH_SUPPRESSION;
++                }
++            }
++            addExifTag(ExifInterface.TAG_FLASH, flash);
+         }
+ 
+         // White balance

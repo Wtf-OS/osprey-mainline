@@ -1,0 +1,12 @@
+--- a/src/com/android/camera/VideoModule.java
++++ b/src/com/android/camera/VideoModule.java
+@@ -689,7 +689,8 @@
+ 
+     @Override
+     public void onShutterButtonClick() {
+-        if (mSwitchingCamera) {
++        if (mSwitchingCamera || (!mMediaRecorderRecording
++                && (mCameraDevice == null || !mPreviewing))) {
+             return;
+         }
+         boolean stop = mMediaRecorderRecording;

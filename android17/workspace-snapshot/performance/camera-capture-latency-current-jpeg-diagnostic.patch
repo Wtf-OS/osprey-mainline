@@ -1,0 +1,11 @@
+--- a/src/android/jpeg/encoder_libjpeg.cpp
++++ b/src/android/jpeg/encoder_libjpeg.cpp
+@@ -391,7 +391,7 @@
+ 		compressRGB(src);
+ 
+ 	jpeg_finish_compress(&compress_);
+-	LOG(JPEG, Debug) << "JPEG raw420=" << raw420_ << " size="
++	LOG(JPEG, Info) << "JPEG raw420=" << raw420_ << " size="
+ 		<< compress_.image_width << "x" << compress_.image_height << " encode-us="
+ 		<< std::chrono::duration_cast<std::chrono::microseconds>(
+ 			std::chrono::steady_clock::now() - started).count();

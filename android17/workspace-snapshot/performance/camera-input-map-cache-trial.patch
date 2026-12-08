@@ -1,0 +1,69 @@
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -12,6 +12,8 @@
+ #pragma once
+ 
+ #include <memory>
++#include <deque>
++#include <libcamera/framebuffer.h>
+ #include <span>
+ #include <stdint.h>
+ #include <vector>
+@@ -173,6 +175,12 @@
+ 	debayerFn debayer3_;
+ 	Rectangle window_;
+ 	std::unique_ptr<SwStatsCpu> stats_;
++    struct CachedInputMapping {
++        FrameBuffer::Plane plane;
++        std::unique_ptr<MappedFrameBuffer> mapping;
++    };
++    std::deque<CachedInputMapping> inputMappings_;
++
+ 	unsigned int xShift_; /* Offset of 0/1 applied to window_.x */
+ 
+ 	static constexpr unsigned int kMinThreads = 1;
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -1293,7 +1293,33 @@
+ 		inputBufferReady.emit(input);
+ 	} };
+ 
+-	MappedFrameBuffer in(input, MappedFrameBuffer::MapFlag::Read);
++	std::optional<MappedFrameBuffer> localInput;
++    MappedFrameBuffer *mappedInput = nullptr;
++    if (nv12Output_ && uint64_t(window_.width) * window_.height <= 2073600 &&
++        input->planes().size() == 1) {
++        const auto &plane = input->planes()[0];
++        for (auto &entry : inputMappings_) {
++            if (entry.plane.fd == plane.fd && entry.plane.offset == plane.offset &&
++                entry.plane.length == plane.length) {
++                mappedInput = entry.mapping.get();
++                break;
++            }
++        }
++        if (!mappedInput) {
++            auto mapping = std::make_unique<MappedFrameBuffer>(input, MappedFrameBuffer::MapFlag::Read);
++            if (mapping->isValid()) {
++                // Retain the FD with the mapping so its number cannot be reused.
++                if (inputMappings_.size() == 4) inputMappings_.pop_front();
++                inputMappings_.push_back({plane, std::move(mapping)});
++                mappedInput = inputMappings_.back().mapping.get();
++            }
++        }
++    }
++    if (!mappedInput) {
++        localInput.emplace(input, MappedFrameBuffer::MapFlag::Read);
++        mappedInput = &*localInput;
++    }
++    const MappedFrameBuffer &in = *mappedInput;
+ 	MappedFrameBuffer out(output, MappedFrameBuffer::MapFlag::Write);
+ 	if (!in.isValid() || !out.isValid()) {
+ 		LOG(Debayer, Error) << "mmap-ing buffer(s) failed";
+@@ -1493,6 +1519,7 @@
+ 
+ 	for (auto &thread : threads_)
+ 		thread->wait();
++    inputMappings_.clear();
+ }
+ 
+ SizeRange DebayerCpu::sizes(PixelFormat inputFormat, const Size &inputSize)

@@ -1,0 +1,156 @@
+From c987110565ed4b370c17a91c6fb8b95a845dab18 Mon Sep 17 00:00:00 2001
+From: MrBoombastic <contact@amroz.xyz>
+Date: Fri, 9 Oct 2026 02:20:38 +0200
+Subject: [PATCH] fix(mainline): use stable epoll event capacity
+
+Change-Id: I0c927b598582143b4aee9065b053ece9a68af3ac
+---
+ lmkd.cpp | 20 ++++----------------
+ 1 file changed, 4 insertions(+), 16 deletions(-)
+
+diff --git a/lmkd.cpp b/lmkd.cpp
+index b2cc335..4d212a3 100644
+--- a/lmkd.cpp
++++ b/lmkd.cpp
+@@ -288,7 +288,6 @@ static struct event_handler_info vmpressure_hinfo[VMPRESS_LEVEL_COUNT];
+  */
+ #define MAX_EPOLL_EVENTS (1 + MAX_DATA_CONN + VMPRESS_LEVEL_COUNT + 1 + 1 + 1 + 1)
+ static int epollfd;
+-static int maxevents;
+ 
+ /* OOM score values used by both kernel and framework */
+ #define OOM_SCORE_ADJ_MIN       (-1000)
+@@ -721,7 +720,6 @@ static void ctrl_data_close(int dsock_idx) {
+         // Log a warning and keep going
+         ALOGW("epoll_ctl for data connection socket failed; errno=%d", errno);
+     }
+-    maxevents--;
+ 
+     close(data_sock[dsock_idx].sock);
+     data_sock[dsock_idx].sock = -1;
+@@ -1692,7 +1690,6 @@ static void ctrl_connect_handler(int data __unused, uint32_t events __unused,
+         ctrl_data_close(free_dscock_idx);
+         return;
+     }
+-    maxevents++;
+ }
+ 
+ /*
+@@ -2385,7 +2382,6 @@ static void stop_wait_for_proc_kill(bool finished) {
+             // Log an error and keep going
+             ALOGE("epoll_ctl for last killed process failed; errno=%d", errno);
+         }
+-        maxevents--;
+         close(last_kill_pid_or_fd);
+     }
+ 
+@@ -2436,7 +2432,6 @@ static void start_wait_for_proc_kill(int pid_or_fd) {
+         last_kill_pid_or_fd = -1;
+         return;
+     }
+-    maxevents++;
+ }
+ 
+ /* Kill one process specified by procp.  Returns the size (in pages) of the process killed */
+@@ -3426,7 +3421,6 @@ static bool init_mp_psi(enum vmpressure_level level, bool use_new_strategy) {
+         destroy_psi_monitor(fd);
+         return false;
+     }
+-    maxevents++;
+     mpevfd[level] = fd;
+ 
+     return true;
+@@ -3443,7 +3437,6 @@ static void destroy_mp_psi(enum vmpressure_level level) {
+         ALOGE("Failed to unregister psi monitor for %s memory pressure; errno=%d",
+             level_name[level], errno);
+     }
+-    maxevents--;
+     destroy_psi_monitor(fd);
+     mpevfd[level] = -1;
+ }
+@@ -3505,6 +3498,7 @@ static bool init_memevent_listener_monitoring() {
+                                                                   memevent_listener_notification};
+ 
+     if (memevent_listener) return true;
++    if (!GET_LMK_PROPERTY(bool, "use_psi", true)) return false;
+ 
+     // Make sure bpf programs are loaded, else we'll wait until they are loaded
+     android::bpf::waitForProgsLoaded();
+@@ -3560,7 +3554,6 @@ static bool init_memevent_listener_monitoring() {
+     direct_reclaim_start_tm.tv_sec = 0;
+     direct_reclaim_start_tm.tv_nsec = 0;
+ 
+-    maxevents++;
+     return true;
+ }
+ 
+@@ -3672,7 +3665,6 @@ static bool init_mp_common(enum vmpressure_level level) {
+         ALOGE("epoll_ctl for level %s failed; errno=%d", levelstr, errno);
+         goto err;
+     }
+-    maxevents++;
+     mpevfd[level] = evfd;
+     close(evctlfd);
+     return true;
+@@ -3699,7 +3691,6 @@ static void destroy_mp_common(enum vmpressure_level level) {
+         // Log an error and keep going
+         ALOGE("epoll_ctl for level %s failed; errno=%d", level_name[level], errno);
+     }
+-    maxevents--;
+     close(fd);
+     mpevfd[level] = -1;
+ }
+@@ -3797,7 +3788,6 @@ static bool init_reaper() {
+         drop_reaper_comm();
+         return false;
+     }
+-    maxevents++;
+ 
+     return true;
+ }
+@@ -3847,7 +3837,6 @@ static int init(void) {
+         ALOGE("epoll_ctl for lmkd control socket failed (errno=%d)", errno);
+         return -1;
+     }
+-    maxevents++;
+ 
+     has_inkernel_module = !access(INKERNEL_MINFREE_PATH, W_OK);
+     use_inkernel_interface = has_inkernel_module;
+@@ -3862,7 +3851,6 @@ static int init(void) {
+                 close(kpoll_fd);
+                 kpoll_fd = -1;
+             } else {
+-                maxevents++;
+                 /* let the others know it does support reporting kills */
+                 property_set("sys.lmk.reportkills", "1");
+             }
+@@ -4003,7 +3991,7 @@ static void mainloop(void) {
+                     poll_params.polling_interval_ms - delay : poll_params.polling_interval_ms;
+ 
+                 /* Wait for events until the next polling timeout */
+-                nevents = epoll_wait(epollfd, events, maxevents, delay);
++                nevents = epoll_wait(epollfd, events, MAX_EPOLL_EVENTS, delay);
+ 
+                 /* Update current time after wait */
+                 clock_gettime(CLOCK_MONOTONIC_COARSE, &curr_tm);
+@@ -4018,7 +4006,7 @@ static void mainloop(void) {
+                 clock_gettime(CLOCK_MONOTONIC_COARSE, &curr_tm);
+                 delay = kill_timeout_ms - get_time_diff_ms(&last_kill_tm, &curr_tm);
+                 /* Wait for pidfds notification or kill timeout to expire */
+-                nevents = (delay > 0) ? epoll_wait(epollfd, events, maxevents, delay) : 0;
++                nevents = (delay > 0) ? epoll_wait(epollfd, events, MAX_EPOLL_EVENTS, delay) : 0;
+                 if (nevents == 0) {
+                     /* Kill notification timed out */
+                     stop_wait_for_proc_kill(false);
+@@ -4030,7 +4018,7 @@ static void mainloop(void) {
+                 }
+             } else {
+                 /* Wait for events with no timeout */
+-                nevents = epoll_wait(epollfd, events, maxevents, -1);
++                nevents = epoll_wait(epollfd, events, MAX_EPOLL_EVENTS, -1);
+             }
+         }
+ 
+-- 
+2.47.3
+

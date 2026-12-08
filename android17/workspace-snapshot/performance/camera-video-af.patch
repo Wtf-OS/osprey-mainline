@@ -1,0 +1,105 @@
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -908,16 +908,19 @@
+         }
+     }
+     if (camera_->controls().count(&controls::AfMode)) {
++        uint8_t requestedAfMode = ANDROID_CONTROL_AF_MODE_OFF;
+         if (settings.getEntry(ANDROID_CONTROL_AF_MODE, &entry)) {
+             if (entry.count != 1)
+                 return -EINVAL;
+-            switch (*entry.data.u8) {
++            requestedAfMode = *entry.data.u8;
++            switch (requestedAfMode) {
+             case ANDROID_CONTROL_AF_MODE_OFF:
+                 controls.set(controls::AfMode, controls::AfModeManual);
+                 break;
+             case ANDROID_CONTROL_AF_MODE_AUTO:
+                 controls.set(controls::AfMode, controls::AfModeAuto);
+                 break;
++            case ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO:
+             case ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE:
+                 if (!camera_->controls().count(&controls::AfPause) ||
+                     camera_->controls().at(&controls::AfMode).max().get<int32_t>() < controls::AfModeContinuous)
+@@ -934,7 +937,8 @@
+             if (*entry.data.u8 == ANDROID_CONTROL_AF_TRIGGER_START) {
+                 controls.set(controls::AfTrigger, controls::AfTriggerStart);
+                 if (camera_->controls().count(&controls::AfPause))
+-                    controls.set(controls::AfPause, controls::AfPauseDeferred);
++                    controls.set(controls::AfPause, requestedAfMode == ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO ?
++                        controls::AfPauseImmediate : controls::AfPauseDeferred);
+             } else if (*entry.data.u8 == ANDROID_CONTROL_AF_TRIGGER_CANCEL) {
+                 controls.set(controls::AfTrigger, controls::AfTriggerCancel);
+                 if (camera_->controls().count(&controls::AfPause))
+@@ -1638,7 +1642,8 @@
+     if (camera_->controls().count(&controls::AfMode) && settings.getEntry(ANDROID_CONTROL_AF_MODE, &entry) && entry.count == 1)
+         value = *entry.data.u8;
+     resultMetadata->addEntry(ANDROID_CONTROL_AF_MODE, value);
+-    const bool continuousAf = value == ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE;
++    const bool continuousAf = value == ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE ||
++                              value == ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO;
+     const bool lockedAf = metadata.get(controls::AfPauseState).value_or(controls::AfPauseStateRunning) == controls::AfPauseStatePaused;
+ 
+     const bool autofocus = value != ANDROID_CONTROL_AF_MODE_OFF;
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -981,8 +981,10 @@
+ 	if (controlsInfo.count(&controls::AfMode)) {
+ 		availableAfModes.push_back(ANDROID_CONTROL_AF_MODE_AUTO);
+ 		if (controlsInfo.count(&controls::AfPause) &&
+-		    controlsInfo.at(&controls::AfMode).max().get<int32_t>() >= controls::AfModeContinuous)
++		    controlsInfo.at(&controls::AfMode).max().get<int32_t>() >= controls::AfModeContinuous) {
+ 			availableAfModes.push_back(ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE);
++			availableAfModes.push_back(ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO);
++		}
+ 	}
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_AF_AVAILABLE_MODES,
+ 				  availableAfModes);
+@@ -1665,10 +1667,14 @@
+ 	if (!previewTemplate)
+ 		return nullptr;
+ 
+-	/*
+-	 * The video template requires a fixed FPS range. Everything else
+-	 * stays the same as the preview template.
+-	 */
++	if (camera_->controls().count(&controls::AfMode) &&
++	    camera_->controls().count(&controls::AfPause) &&
++	    camera_->controls().at(&controls::AfMode).max().get<int32_t>() >= controls::AfModeContinuous) {
++		const uint8_t afMode = ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO;
++		previewTemplate->updateEntry(ANDROID_CONTROL_AF_MODE, afMode);
++	}
++
++	/* The video template also requires a fixed FPS range. */
+ 	camera_metadata_ro_entry_t entry;
+ 	staticMetadata_->getEntry(ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES,
+ 				  &entry);
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1287,6 +1287,7 @@
+ 
+ void SimpleCameraData::focusControls(const ControlList &ctrls)
+ {
++    const auto pause = ctrls.get(controls::AfPause);
+     if (sensor_->model() != "s5k3m2" || !sensor_->focusLens())
+         return;
+     if (auto windows = ctrls.get(controls::AfWindows))
+@@ -1298,13 +1299,15 @@
+             focusState_ = controls::AfStateIdle;
+             focusPauseState_ = controls::AfPauseStateRunning;
+             focusReferenceScore_ = 0;
+-            if (focusMode_ == controls::AfModeContinuous)
++            if (focusMode_ == controls::AfModeContinuous &&
++                (!pause || *pause != controls::AfPauseImmediate))
+                 startFocusScan();
+         }
+     }
+     if (focusMode_ == controls::AfModeContinuous) {
+-        const auto pause = ctrls.get(controls::AfPause);
+-        if (pause && *pause == controls::AfPauseResume)
++        if (pause && *pause == controls::AfPauseImmediate)
++            focusPauseState_ = controls::AfPauseStatePaused;
++        else if (pause && *pause == controls::AfPauseResume)
+             focusPauseState_ = controls::AfPauseStateRunning;
+         if (focusPauseState_ == controls::AfPauseStateRunning && focusWindow_ != focusScanWindow_)
+             startFocusScan();

@@ -1,0 +1,70 @@
+--- a/src/com/android/camera/app/CameraController.java
++++ b/src/com/android/camera/app/CameraController.java
+@@ -106,7 +106,7 @@
+ 
+     @Override
+     public CameraDeviceInfo.Characteristics getCharacteristics(int cameraId) {
+-        if (mInfo == null) {
++        if (getNumberOfCameras() == 0) {
+             return null;
+         }
+         return mInfo.getCharacteristics(cameraId);
+@@ -120,15 +120,17 @@
+ 
+     @Override
+     public int getNumberOfCameras() {
+-        if (mInfo == null) {
+-            return 0;
+-        }
+-        return mInfo.getNumberOfCameras();
++        // An empty enumeration during service startup must not remain cached.
++        if (mInfo == null || mInfo.getNumberOfCameras() == 0) {
++            CameraAgent agent = mUsingNewApi ? mCameraAgentNg : mCameraAgent;
++            mInfo = agent.getCameraDeviceInfo();
++        }
++        return mInfo == null ? 0 : mInfo.getNumberOfCameras();
+     }
+ 
+     @Override
+     public int getFirstBackCameraId() {
+-        if (mInfo == null) {
++        if (getNumberOfCameras() == 0) {
+             return -1;
+         }
+         return mInfo.getFirstBackCameraId();
+@@ -136,7 +138,7 @@
+ 
+     @Override
+     public int getFirstFrontCameraId() {
+-        if (mInfo == null) {
++        if (getNumberOfCameras() == 0) {
+             return -1;
+         }
+         return mInfo.getFirstFrontCameraId();
+@@ -144,7 +146,7 @@
+ 
+     @Override
+     public boolean isFrontFacingCamera(int id) {
+-        if (mInfo == null) {
++        if (getNumberOfCameras() == 0) {
+             return false;
+         }
+         if (id >= mInfo.getNumberOfCameras() || mInfo.getCharacteristics(id) == null) {
+@@ -156,7 +158,7 @@
+ 
+     @Override
+     public boolean isBackFacingCamera(int id) {
+-        if (mInfo == null) {
++        if (getNumberOfCameras() == 0) {
+             return false;
+         }
+         if (id >= mInfo.getNumberOfCameras() || mInfo.getCharacteristics(id) == null) {
+@@ -226,7 +228,7 @@
+         if (mRequestingCameraId != EMPTY_REQUEST || mRequestingCameraId == id) {
+             return;
+         }
+-        if (mInfo == null) {
++        if (getNumberOfCameras() == 0) {
+             return;
+         }
+         mRequestingCameraId = id;

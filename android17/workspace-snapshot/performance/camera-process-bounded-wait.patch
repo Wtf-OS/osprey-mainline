@@ -1,0 +1,195 @@
+diff --git a/include/libcamera/internal/process.h b/include/libcamera/internal/process.h
+index 596e967..e0f8ae8 100644
+--- a/include/libcamera/internal/process.h
++++ b/include/libcamera/internal/process.h
+@@ -38,6 +38,7 @@ public:
+ 	int exitCode() const { return exitCode_; }
+ 
+ 	void kill();
++	int waitForExit(int timeoutMs);
+ 
+ 	Signal<enum ExitStatus, int> finished;
+ 
+diff --git a/src/libcamera/process.cpp b/src/libcamera/process.cpp
+index eb5a363..4cff798 100644
+--- a/src/libcamera/process.cpp
++++ b/src/libcamera/process.cpp
+@@ -8,8 +8,10 @@
+ #include "libcamera/internal/process.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <dirent.h>
+ #include <fcntl.h>
++#include <poll.h>
+ #include <signal.h>
+ #include <string.h>
+ #include <sys/socket.h>
+@@ -165,6 +167,8 @@ int Process::start(const std::string &path,
+ 	}
+ 
+ 	if (childPid) {
++		exitStatus_ = NotExited;
++		exitCode_ = 0;
+ 		pid_ = childPid;
+ 		pidfd_ = UniqueFD(pidfd);
+ 		pidfdNotify_ = std::make_unique<EventNotifier>(pidfd_.get(), EventNotifier::Type::Read);
+@@ -177,6 +181,13 @@ int Process::start(const std::string &path,
+ 		v.push_back(STDERR_FILENO);
+ 		closeAllFdsExcept(std::move(v));
+ 
++		/* Kept descriptors must survive exec even if their owner uses CLOEXEC. */
++		for (int fd : fds) {
++			int flags = fcntl(fd, F_GETFD);
++			if (flags < 0 || fcntl(fd, F_SETFD, flags & ~FD_CLOEXEC) < 0)
++				_exit(EXIT_FAILURE);
++		}
++
+ 		const auto tryDevNullLowestFd = [](int expected, int oflag) {
+ 			int fd = open("/dev/null", oflag);
+ 			if (fd < 0)
+@@ -225,7 +236,12 @@ void Process::onPidfdNotify()
+ 	 * `static_cast` is needed because `P_PIDFD` is not defined in `sys/wait.h` if the C standard library
+ 	 * is old enough. So `P_PIDFD` is taken from `linux/wait.h`, where it is just an integer #define.
+ 	 */
+-	if (waitid(static_cast<idtype_t>(P_PIDFD), pidfd.get(), &info, WNOHANG | WEXITED) >= 0) {
++	int ret;
++	do {
++		ret = waitid(static_cast<idtype_t>(P_PIDFD), pidfd.get(), &info, WNOHANG | WEXITED);
++	} while (ret < 0 && errno == EINTR);
++
++	if (ret >= 0) {
+ 		ASSERT(info.si_pid == pid);
+ 
+ 		LOG(Process, Debug)
+@@ -245,6 +261,50 @@ void Process::onPidfdNotify()
+ 	}
+ }
+ 
++/**
++ * \brief Wait synchronously for process termination in its owner's thread
++ * \param[in] timeoutMs Maximum wait in milliseconds, zero to poll
++ *
++ * No events are dispatched while waiting. A timeout leaves the process and its
++ * notification active; only a zero return permits reuse of shared buffers.
++ *
++ * \return Zero if the process has exited or was never started, -ETIMEDOUT if
++ * still running at the deadline, or another negative error code
++ */
++int Process::waitForExit(int timeoutMs)
++{
++	if (timeoutMs < 0)
++		return -EINVAL;
++	if (!pidfd_.isValid())
++		return 0;
++
++	using namespace std::chrono;
++	const auto deadline = steady_clock::now() + milliseconds(timeoutMs);
++	const bool enabled = pidfdNotify_->enabled();
++	pidfdNotify_->setEnabled(false);
++	pollfd descriptor{ pidfd_.get(), POLLIN, 0 };
++	int ret;
++	for (;;) {
++		const auto remaining = std::max(ceil<milliseconds>(deadline - steady_clock::now()), 0ms);
++		ret = poll(&descriptor, 1, remaining.count());
++		if (ret >= 0 || errno != EINTR)
++			break;
++		if (steady_clock::now() >= deadline) {
++			ret = 0;
++			break;
++		}
++	}
++
++	if (ret > 0 && (descriptor.revents & POLLIN)) {
++		onPidfdNotify();
++		return 0;
++	}
++
++	const int error = ret < 0 ? -errno : ret ? -EIO : -ETIMEDOUT;
++	pidfdNotify_->setEnabled(enabled);
++	return error;
++}
++
+ /**
+  * \fn Process::exitStatus()
+  * \brief Retrieve the exit status of the process
+diff --git a/test/process/process_test.cpp b/test/process/process_test.cpp
+index fe76666..8809c2b 100644
+--- a/test/process/process_test.cpp
++++ b/test/process/process_test.cpp
+@@ -7,6 +7,8 @@
+ 
+ #include <array>
+ #include <iostream>
++#include <signal.h>
++#include <sys/time.h>
+ #include <unistd.h>
+ 
+ #include <libcamera/base/event_dispatcher.h>
+@@ -22,6 +24,9 @@ using namespace libcamera;
+ using namespace std;
+ using namespace std::chrono_literals;
+ 
++static volatile sig_atomic_t signalSeen = 0;
++static void interrupted(int) { signalSeen = 1; }
++
+ class ProcessTestChild
+ {
+ public:
+@@ -76,6 +81,56 @@ protected:
+ 			return TestFail;
+ 		}
+ 
++		/* Synchronous waits must not reap a running child or lose notifications. */
++		if (proc_.waitForExit(-1) != -EINVAL || proc_.waitForExit(0))
++			return TestFail;
++		if (proc_.start(self(), args) || proc_.exitStatus() != Process::NotExited ||
++		    proc_.waitForExit(0) != -ETIMEDOUT || proc_.waitForExit(1) != -ETIMEDOUT)
++			return TestFail;
++		if (proc_.waitForExit(2000) || proc_.exitStatus() != Process::NormalExit ||
++		    proc_.exitCode() != exitCode || proc_.waitForExit(0))
++			return TestFail;
++
++		if (proc_.start(self(), args))
++			return TestFail;
++		proc_.kill();
++		if (proc_.waitForExit(2000) || proc_.exitStatus() != Process::SignalExit)
++			return TestFail;
++
++		/* A timeout keeps asynchronous monitoring usable. */
++		exitStatus_ = Process::NotExited;
++		if (proc_.start(self(), args) || proc_.waitForExit(1) != -ETIMEDOUT)
++			return TestFail;
++		timeout.start(2000ms);
++		while (timeout.isRunning() && exitStatus_ == Process::NotExited)
++			dispatcher->processEvents();
++		if (exitStatus_ != Process::NormalExit || exitCode_ != exitCode)
++			return TestFail;
++
++		/* EINTR retries must preserve the original deadline. */
++		if (proc_.start(self(), args))
++			return TestFail;
++		struct sigaction action = {}, previous;
++		action.sa_handler = interrupted;
++		sigemptyset(&action.sa_mask);
++		if (sigaction(SIGALRM, &action, &previous))
++			return TestFail;
++		itimerval timer = {};
++		timer.it_interval.tv_usec = timer.it_value.tv_usec = 1000;
++		if (setitimer(ITIMER_REAL, &timer, nullptr)) {
++			sigaction(SIGALRM, &previous, nullptr);
++			return TestFail;
++		}
++		const auto begin = std::chrono::steady_clock::now();
++		ret = proc_.waitForExit(10);
++		const auto elapsed = std::chrono::steady_clock::now() - begin;
++		timer = {};
++		setitimer(ITIMER_REAL, &timer, nullptr);
++		sigaction(SIGALRM, &previous, nullptr);
++		proc_.kill();
++		if (ret != -ETIMEDOUT || !signalSeen || elapsed > 200ms || proc_.waitForExit(2000))
++			return TestFail;
++
+ 		return TestPass;
+ 	}
+ 

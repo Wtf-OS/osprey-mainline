@@ -1,0 +1,26 @@
+From f7aa87262163a56e97d6f870095d1f05e6952bf4 Mon Sep 17 00:00:00 2001
+From: MrBoombastic <contact@amroz.xyz>
+Date: Tue, 8 Dec 2026 22:53:30 +0100
+Subject: [PATCH] fix(camera): reject stale camera wrapper state
+
+Change-Id: I383d2735e5d0a11d8c49807f020c2282bc139180
+---
+ .../android/ex/camera2/portability/AndroidCameraAgentImpl.java  | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/camera2/portability/src/com/android/ex/camera2/portability/AndroidCameraAgentImpl.java b/camera2/portability/src/com/android/ex/camera2/portability/AndroidCameraAgentImpl.java
+index a2b6299..4b621f2 100644
+--- a/camera2/portability/src/com/android/ex/camera2/portability/AndroidCameraAgentImpl.java
++++ b/camera2/portability/src/com/android/ex/camera2/portability/AndroidCameraAgentImpl.java
+@@ -778,7 +778,7 @@ class AndroidCameraAgentImpl extends CameraAgent {
+         @Deprecated
+         @Override
+         public android.hardware.Camera getCamera() {
+-            if (getCameraState().isInvalid()) {
++            if (getCameraState().isInvalid() || mCamera != mCameraHandler.mCamera) {
+                 return null;
+             }
+             return mCamera;
+-- 
+2.47.3
+

@@ -1,0 +1,88 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -12,6 +12,7 @@
+ #include "debayer_cpu.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #if defined(__ARM_NEON)
+ #include <arm_neon.h>
+ #endif
+@@ -1206,6 +1207,9 @@
+ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, const DebayerParams &params)
+ {
+ 	bench_.startFrame();
++	const auto stillPhaseStart = std::chrono::steady_clock::now();
++	std::array<std::chrono::steady_clock::time_point, 7> stillPhase;
++	stillPhase.fill(stillPhaseStart);
+ 
+ 	std::vector<DmaSyncer> dmaSyncers;
+ 
+@@ -1224,6 +1228,14 @@
+ 		dmaSyncers.clear();
+ 		bench_.finishFrame();
+ 		stats_->finishFrame(frame, 0, metadata.status != FrameMetadata::FrameError);
++		if (metadata.status == FrameMetadata::FrameSuccess && uint64_t(window_.width) * window_.height > 8000000) {
++			auto duration = [&](auto a, auto b) { return std::chrono::duration_cast<std::chrono::microseconds>(b-a).count(); };
++			LOG(Debayer, Info) << "Osprey still phases seq=" << metadata.sequence
++				<< " setup=" << duration(stillPhaseStart,stillPhase[0]) << " raw=" << duration(stillPhase[0],stillPhase[1])
++				<< " control=" << duration(stillPhase[1],stillPhase[2]) << " colour-nv12=" << duration(stillPhase[2],stillPhase[3])
++				<< " chroma=" << duration(stillPhase[3],stillPhase[4]) << " luma=" << duration(stillPhase[4],stillPhase[5])
++				<< " copy=" << duration(stillPhase[5],stillPhase[6]) << " cleanup=" << duration(stillPhase[6],std::chrono::steady_clock::now());
++		}
+ 		outputBufferReady.emit(output);
+ 		inputBufferReady.emit(input);
+ 	} };
+@@ -1236,6 +1248,7 @@
+ 		return;
+ 	}
+ 
++	stillPhase[0] = std::chrono::steady_clock::now();
+ 	workPendingMutex_.lock();
+ 	workPending_ = (1 << threads_.size()) - 1;
+ 	workPendingMutex_.unlock();
+@@ -1253,10 +1266,12 @@
+ 		});
+ 	}
+ 
++	stillPhase[1] = std::chrono::steady_clock::now();
+     const int noiseMode = output->request() ?
+         output->request()->controls().get(controls::draft::NoiseReductionMode).value_or(controls::draft::NoiseReductionModeFast) :
+         controls::draft::NoiseReductionModeFast;
+ 
++	stillPhase[2] = std::chrono::steady_clock::now();
+ 	if (nv12Output_) {
+ 		const size_t ySize = nv12Stride_ * window_.height;
+ 		const size_t uvSize = nv12Stride_ * ((window_.height + 1) / 2);
+@@ -1283,6 +1298,7 @@
+ 			int ret = colourToNv12(rgbBuffer_.data(), outputConfig_.stride,
+ 						 y, nv12Stride_, uv, nv12Stride_,
+ 						 window_.width, window_.height, colourBoost_);
++	stillPhase[3] = std::chrono::steady_clock::now();
+ 			if (ret)
+ 				metadata.status = FrameMetadata::FrameError;
+ 			else if (chromaDenoise_ && noiseMode != controls::draft::NoiseReductionModeOff) {
+@@ -1302,6 +1318,7 @@
+ 				if (ret)
+ 					metadata.status = FrameMetadata::FrameError;
+ 			}
++	stillPhase[4] = std::chrono::steady_clock::now();
+ 			if (metadata.status != FrameMetadata::FrameError && lumaDenoise_ && noiseMode == controls::draft::NoiseReductionModeHighQuality) {
+ 				const int width = window_.width, height = window_.height;
+ 				const int halfWidth = (width + 1) / 2, halfHeight = (height + 1) / 2;
+@@ -1325,6 +1342,7 @@
+ 					}
+ 				}
+ 			}
++	stillPhase[5] = std::chrono::steady_clock::now();
+ 			if (metadata.status != FrameMetadata::FrameError) {
+ 				uint8_t *dstY = planes[0].data();
+ 				uint8_t *dstUV = planes.size() == 1 ? dstY + ySize : planes[1].data();
+@@ -1351,6 +1369,7 @@
+ 			}
+ 		}
+ 	}
++	stillPhase[6] = std::chrono::steady_clock::now();
+ 	for (unsigned int i = 0; i < out.planes().size(); ++i)
+ 		metadata.planes()[i].bytesused = out.planes()[i].size();
+ 

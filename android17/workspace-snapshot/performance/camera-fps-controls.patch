@@ -1,0 +1,32 @@
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -855,6 +855,16 @@
+ 	/* Translate the Android request settings to libcamera controls. */
+ 	ControlList &controls = descriptor->request_->controls();
+ 	camera_metadata_ro_entry_t entry;
++    if (camera_->controls().count(&controls::FrameDurationLimits) &&
++        settings.getEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, &entry)) {
++        if (entry.count != 2 || entry.data.i32[0] <= 0 ||
++            entry.data.i32[1] < entry.data.i32[0] || entry.data.i32[1] > 1000000)
++            return -EINVAL;
++        const std::array<int64_t, 2> durations = {
++            1000000LL / entry.data.i32[1], 1000000LL / entry.data.i32[0]
++        };
++        controls.set(controls::FrameDurationLimits, std::span<const int64_t, 2>(durations));
++    }
+     if (camera_->controls().count(&controls::draft::OspreyFlashMode)) {
+         int mode = 0;
+         if (settings.getEntry(ANDROID_FLASH_MODE, &entry)) {
+@@ -1590,11 +1600,7 @@
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AE_MODE, value);
+ 
+ 	if (settings.getEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, &entry))
+-		/*
+-		 * \todo Retrieve the AE FPS range from the libcamera metadata.
+-		 * As libcamera does not support that control, as a temporary
+-		 * workaround return what the framework asked.
+-		 */
++		/* Report the requested AE policy; sensor frame duration reports actual timing. */
+ 		resultMetadata->addEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE,
+ 					 entry.data.i32, 2);
+ 

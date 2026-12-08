@@ -1,0 +1,29 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1287,6 +1287,7 @@
+ 
+ void SimpleCameraData::focusControls(const ControlList &ctrls)
+ {
++    const auto pause = ctrls.get(controls::AfPause);
+     if (sensor_->model() != "s5k3m2" || !sensor_->focusLens())
+         return;
+     if (auto windows = ctrls.get(controls::AfWindows))
+@@ -1298,13 +1299,15 @@
+             focusState_ = controls::AfStateIdle;
+             focusPauseState_ = controls::AfPauseStateRunning;
+             focusReferenceScore_ = 0;
+-            if (focusMode_ == controls::AfModeContinuous)
++            if (focusMode_ == controls::AfModeContinuous &&
++                (!pause || *pause != controls::AfPauseImmediate))
+                 startFocusScan();
+         }
+     }
+     if (focusMode_ == controls::AfModeContinuous) {
+-        const auto pause = ctrls.get(controls::AfPause);
+-        if (pause && *pause == controls::AfPauseResume)
++        if (pause && *pause == controls::AfPauseImmediate)
++            focusPauseState_ = controls::AfPauseStatePaused;
++        else if (pause && *pause == controls::AfPauseResume)
+             focusPauseState_ = controls::AfPauseStateRunning;
+         if (focusPauseState_ == controls::AfPauseStateRunning && focusWindow_ != focusScanWindow_)
+             startFocusScan();

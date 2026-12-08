@@ -1,0 +1,62 @@
+--- a/src/android/jpeg/encoder_libjpeg.cpp
++++ b/src/android/jpeg/encoder_libjpeg.cpp
+@@ -10,6 +10,9 @@
+ #include <fcntl.h>
+ #include <algorithm>
+ #include <array>
++#ifdef __ARM_NEON
++#include <arm_neon.h>
++#endif
+ #include <chrono>
+ #include <libyuv/planar_functions.h>
+ #include <iomanip>
+@@ -46,6 +49,26 @@
+ 	return std::clamp((int(sample) * 292 - 4480) >> 8, 0, 255);
+ }
+ 
++
++void expandJpegRow(const uint8_t *source, uint8_t *destination,
++		   unsigned int width, bool chroma)
++{
++	unsigned int x = 0;
++#ifdef __ARM_NEON
++	const int16_t scale = chroma ? 292 : 298;
++	const int32x4_t bias = vdupq_n_s32(chroma ? -4480 : -4640);
++	for (; x + 8 <= width; x += 8) {
++		const int16x8_t samples = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(source + x)));
++		const int32x4_t low = vmlal_n_s16(bias, vget_low_s16(samples), scale);
++		const int32x4_t high = vmlal_n_s16(bias, vget_high_s16(samples), scale);
++		const uint16x8_t expanded = vcombine_u16(vqshrun_n_s32(low, 8),
++						       vqshrun_n_s32(high, 8));
++		vst1_u8(destination + x, vqmovn_u16(expanded));
++	}
++#endif
++	for (; x < width; ++x)
++		destination[x] = chroma ? expandJpegChroma(source[x]) : expandJpegLuma(source[x]);
++}
+ 
+ struct JPEGPixelFormatInfo {
+ 	J_COLOR_SPACE colorSpace;
+@@ -237,8 +260,7 @@
+ 			const unsigned int inputRow = std::min(first + row, height - 1);
+ 			const uint8_t *source = planes[0].data() + inputRow * strides_[0];
+ 			if (limitedRange_)
+-				for (unsigned int x = 0; x < width; ++x)
+-					yRows[row][x] = expandJpegLuma(source[x]);
++				expandJpegRow(source, yRows[row], width, false);
+ 			else
+ 				memcpy(yRows[row], source, width);
+ 			std::fill(yRows[row] + width, yRows[row] + yWidth, yRows[row][width - 1]);
+@@ -249,10 +271,8 @@
+ 				    nvSwap_ ? cbBlock.data() : crBlock.data(), cWidth, cw, count);
+ 		for (unsigned int row = 0; row < count; ++row) {
+ 			if (limitedRange_) {
+-				for (unsigned int x = 0; x < cw; ++x) {
+-					cbRows[row][x] = expandJpegChroma(cbRows[row][x]);
+-					crRows[row][x] = expandJpegChroma(crRows[row][x]);
+-				}
++				expandJpegRow(cbRows[row], cbRows[row], cw, true);
++				expandJpegRow(crRows[row], crRows[row], cw, true);
+ 			}
+ 			std::fill(cbRows[row] + cw, cbRows[row] + cWidth, cbRows[row][cw - 1]);
+ 			std::fill(crRows[row] + cw, crRows[row] + cWidth, crRows[row][cw - 1]);

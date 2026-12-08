@@ -1,0 +1,21 @@
+--- a/src/com/android/camera/one/v2/OneCameraImpl.java
++++ b/src/com/android/camera/one/v2/OneCameraImpl.java
+@@ -841,9 +841,15 @@
+ 
+     @Override
+     public void setZoom(float zoom) {
+-        mZoomValue = zoom;
+-        mCropRegion = cropRegionForZoom(zoom);
+-        repeatingPreview(null);
++        mCameraHandler.post(() -> {
++            if (mIsClosed) return;
++            mZoomValue = zoom;
++            mCropRegion = cropRegionForZoom(zoom);
++            // The JPEG-only session has no preview surface; setup applies the latest zoom.
++            if (!mCaptureBusy && !mStillSession && mCaptureSession != null) {
++                repeatingPreview(null);
++            }
++        });
+     }
+ 
+     @Override

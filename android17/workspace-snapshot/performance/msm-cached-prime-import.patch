@@ -1,0 +1,56 @@
+--- a/drivers/gpu/drm/msm/msm_drv.c
++++ b/drivers/gpu/drm/msm/msm_drv.c
+@@ -862,7 +862,7 @@
+ 	.postclose          = msm_postclose,
+ 	.dumb_create        = msm_gem_dumb_create,
+ 	.dumb_map_offset    = drm_gem_dumb_map_offset,
+-	.gem_prime_import   = msm_gem_prime_import,
++	.gem_prime_import   = msm_gem_prime_import_cached,
+ 	.gem_prime_import_sg_table = msm_gem_prime_import_sg_table,
+ #ifdef CONFIG_DEBUG_FS
+ 	.debugfs_init       = msm_debugfs_init,
+@@ -881,7 +881,7 @@
+ 	.driver_features    = DRIVER_FEATURES_GPU,
+ 	.open               = msm_open,
+ 	.postclose          = msm_postclose,
+-	.gem_prime_import   = msm_gem_prime_import,
++	.gem_prime_import   = msm_gem_prime_import_cached,
+ 	.gem_prime_import_sg_table = msm_gem_prime_import_sg_table,
+ #ifdef CONFIG_DEBUG_FS
+ 	.debugfs_init       = msm_debugfs_init,
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -248,6 +248,7 @@
+ int msm_gem_prime_vmap(struct drm_gem_object *obj, struct iosys_map *map);
+ void msm_gem_prime_vunmap(struct drm_gem_object *obj, struct iosys_map *map);
+ struct drm_gem_object *msm_gem_prime_import(struct drm_device *dev, struct dma_buf *buf);
++struct drm_gem_object *msm_gem_prime_import_cached(struct drm_device *dev, struct dma_buf *buf);
+ struct drm_gem_object *msm_gem_prime_import_sg_table(struct drm_device *dev,
+ 		struct dma_buf_attachment *attach, struct sg_table *sg);
+ struct dma_buf *msm_gem_prime_export(struct drm_gem_object *obj, int flags);
+--- a/drivers/gpu/drm/msm/msm_gem_prime.c
++++ b/drivers/gpu/drm/msm/msm_gem_prime.c
+@@ -80,6 +80,23 @@
+ 	return drm_gem_prime_import(dev, buf);
+ }
+ 
++struct drm_gem_object *msm_gem_prime_import_cached(struct drm_device *dev,
++					       struct dma_buf *buf)
++{
++	if (buf->ops == &msm_gem_prime_dmabuf_ops) {
++		struct drm_gem_object *obj = buf->priv;
++
++		if (obj->dev == dev &&
++		    (to_msm_bo(obj)->flags & MSM_BO_CACHE_MASK) == MSM_BO_CACHED) {
++			drm_gem_object_get(obj);
++			return obj;
++		}
++	}
++
++	/* shortcut: Keep legacy WC imports until shared GPU mapping lifetimes are fixed. */
++	return drm_gem_prime_import(dev, buf);
++}
++
+ struct drm_gem_object *msm_gem_prime_import_sg_table(struct drm_device *dev,
+ 		struct dma_buf_attachment *attach, struct sg_table *sg)
+ {

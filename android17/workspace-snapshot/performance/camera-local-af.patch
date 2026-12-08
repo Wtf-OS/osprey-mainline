@@ -1,0 +1,101 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -387,6 +387,7 @@
+ 	void addFocusControls();
+ 	void focusControls(const ControlList &controls);
+ 	Rectangle focusWindow_;
++    Rectangle focusScanWindow_;
+     uint32_t flashSequence_ = UINT32_MAX;
+     uint64_t flashStart_ = 0;
+     bool flashTorch_ = false;
+@@ -398,6 +399,9 @@
+     int focusStep_ = 64;
+     int focusEnd_ = 511;
+     bool focusSettling_ = false;
++    bool focusLocal_ = false;
++    int focusStart_ = 0;
++    double focusPreviousScore_ = -1;
+ 	int focusBestPosition_ = 0;
+ 	double focusBestScore_ = -1;
+ 
+@@ -1213,15 +1217,20 @@
+             focusScanPosition_ = -1;
+             focusState_ = controls::AfStateIdle;
+         } else if (focusMode_ == controls::AfModeAuto && focusScanPosition_ < 0) {
+-            if (sensor_->focusLens()->setFocusPosition(0)) {
++            focusLocal_ = focusState_ == controls::AfStateFocused &&
++                          focusBestScore_ > 0 && focusWindow_ == focusScanWindow_;
++            focusScanWindow_ = focusWindow_;
++            focusPreviousScore_ = focusBestScore_;
++            focusStart_ = focusLocal_ ? std::max(0, focusBestPosition_ - 48) : 0;
++            focusEnd_ = focusLocal_ ? std::min(511, focusBestPosition_ + 48) : 511;
++            focusStep_ = focusLocal_ ? 16 : 64;
++            if (sensor_->focusLens()->setFocusPosition(focusStart_)) {
+                 focusState_ = controls::AfStateFailed;
+                 return;
+             }
+-            focusScanPosition_ = 0;
+-            focusBestPosition_ = 0;
++            focusScanPosition_ = focusStart_;
++            focusBestPosition_ = focusStart_;
+             focusBestScore_ = -1;
+-            focusStep_ = 64;
+-            focusEnd_ = 511;
+             focusSettling_ = false;
+             timespec now;
+             clock_gettime(CLOCK_MONOTONIC, &now);
+@@ -1261,12 +1270,12 @@
+     unsigned int count = 0;
+     unsigned int left = cfg.size.width / 4, top = cfg.size.height / 4;
+     unsigned int right = cfg.size.width * 3 / 4, bottom = cfg.size.height * 3 / 4;
+-    if (focusWindow_.width && focusWindow_.height) {
++    if (focusScanWindow_.width && focusScanWindow_.height) {
+         const Rectangle crop = buffer->request()->_d()->metadata().get(controls::ScalerCrop).value_or(sensorCrop_);
+-        left = std::clamp<int64_t>(int64_t(focusWindow_.x - crop.x) * cfg.size.width / crop.width, 2, cfg.size.width - 3);
+-        right = std::clamp<int64_t>((int64_t(focusWindow_.x) + focusWindow_.width - crop.x) * cfg.size.width / crop.width, left + 1, cfg.size.width - 2);
+-        top = std::clamp<int64_t>(int64_t(focusWindow_.y - crop.y) * cfg.size.height / crop.height, 2, cfg.size.height - 3);
+-        bottom = std::clamp<int64_t>((int64_t(focusWindow_.y) + focusWindow_.height - crop.y) * cfg.size.height / crop.height, top + 1, cfg.size.height - 2);
++        left = std::clamp<int64_t>(int64_t(focusScanWindow_.x - crop.x) * cfg.size.width / crop.width, 2, cfg.size.width - 3);
++        right = std::clamp<int64_t>((int64_t(focusScanWindow_.x) + focusScanWindow_.width - crop.x) * cfg.size.width / crop.width, left + 1, cfg.size.width - 2);
++        top = std::clamp<int64_t>(int64_t(focusScanWindow_.y - crop.y) * cfg.size.height / crop.height, 2, cfg.size.height - 3);
++        bottom = std::clamp<int64_t>((int64_t(focusScanWindow_.y) + focusScanWindow_.height - crop.y) * cfg.size.height / crop.height, top + 1, cfg.size.height - 2);
+     }
+     for (unsigned int row = top; row < bottom; row += 8) {
+         for (unsigned int col = left; col < right; col += 8) {
+@@ -1296,7 +1305,19 @@
+     CameraLens *lens = sensor_->focusLens();
+     const int previousPosition = focusScanPosition_;
+     if (focusScanPosition_ >= focusEnd_) {
+-        if (focusStep_ == 64) {
++        // Search the full range if the local peak is clipped or contrast collapses.
++        if (focusLocal_ &&
++            ((focusBestPosition_ == focusStart_ && focusStart_ > 0) ||
++             (focusBestPosition_ == focusEnd_ && focusEnd_ < 511) ||
++             focusBestScore_ < focusPreviousScore_ * 0.8)) {
++            focusLocal_ = false;
++            focusStart_ = 0;
++            focusScanPosition_ = 0;
++            focusEnd_ = 511;
++            focusStep_ = 64;
++            focusBestPosition_ = 0;
++            focusBestScore_ = -1;
++        } else if (focusStep_ == 64) {
+             // Refine around the coarse maximum instead of scanning every position.
+             focusScanPosition_ = std::max(0, focusBestPosition_ - 48);
+             focusEnd_ = std::min(511, focusBestPosition_ + 48);
+@@ -2081,6 +2102,7 @@
+ 	data->focusMode_ = controls::AfModeAuto;
+ 	data->focusState_ = controls::AfStateIdle;
+ 	data->focusScanPosition_ = -1;
++    data->focusLocal_ = false;
+     if (data->sensor_->model() == "s5k3m2" && data->sensor_->focusLens()) {
+         if (!data->sensor_->focusLens()->init() &&
+             !data->sensor_->focusLens()->setFocusPosition(restoreFocus ? data->focusBestPosition_ : 0)) {
+@@ -2093,6 +2115,7 @@
+                 LOG(SimplePipeline, Info) << "Osprey restored focus "
+                                           << data->focusBestPosition_;
+             } else {
++            data->focusScanWindow_ = {};
+             data->focusScanPosition_ = 0;
+             data->focusBestPosition_ = 0;
+             data->focusBestScore_ = -1;

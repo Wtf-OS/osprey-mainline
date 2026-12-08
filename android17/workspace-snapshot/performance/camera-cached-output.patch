@@ -1,0 +1,113 @@
+--- a/include/libcamera/internal/framebuffer.h
++++ b/include/libcamera/internal/framebuffer.h
+@@ -29,6 +29,8 @@
+ 
+ 	void setRequest(Request *request) { request_ = request; }
+ 	bool isContiguous() const { return isContiguous_; }
++	bool isCpuCached() const { return cpuCached_; }
++	void setCpuCached(bool cached) { cpuCached_ = cached; }
+ 
+ 	Fence *fence() const { return fence_.get(); }
+ 	void setFence(std::unique_ptr<Fence> fence) { fence_ = std::move(fence); }
+@@ -45,6 +47,7 @@
+ 	std::unique_ptr<Fence> fence_;
+ 	Request *request_;
+ 	bool isContiguous_;
++	bool cpuCached_ = false;
+ };
+ 
+ } /* namespace libcamera */
+--- a/src/libcamera/dma_buf_allocator.cpp
++++ b/src/libcamera/dma_buf_allocator.cpp
+@@ -25,6 +25,7 @@
+ #include <libcamera/base/shared_fd.h>
+ 
+ #include <libcamera/framebuffer.h>
++#include "libcamera/internal/framebuffer.h"
+ 
+ /**
+  * \file dma_buf_allocator.cpp
+@@ -259,7 +260,9 @@
+ 		offset += planeSize;
+ 	}
+ 
+-	return std::make_unique<FrameBuffer>(planes);
++	auto buffer = std::make_unique<FrameBuffer>(planes);
++	buffer->_d()->setCpuCached(type_ == DmaBufAllocatorFlag::SystemHeap);
++	return buffer;
+ }
+ 
+ /**
+--- a/src/libcamera/software_isp/debayer.cpp
++++ b/src/libcamera/software_isp/debayer.cpp
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include "debayer.h"
++#include "libcamera/internal/framebuffer.h"
+ 
+ namespace libcamera {
+ 
+@@ -283,7 +284,8 @@
+ 
+ 	if (output) {
+ 		for (const FrameBuffer::Plane &plane : output->planes())
+-			dmaSyncers.emplace_back(plane.fd, DmaSyncer::SyncType::Write);
++			dmaSyncers.emplace_back(plane.fd, output->_d()->isCpuCached() ?
++                DmaSyncer::SyncType::ReadWrite : DmaSyncer::SyncType::Write);
+ 	}
+ }
+ 
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -1294,12 +1294,36 @@
+ 	} };
+ 
+ 	MappedFrameBuffer in(input, MappedFrameBuffer::MapFlag::Read);
+-	MappedFrameBuffer out(output, MappedFrameBuffer::MapFlag::Write);
++	MappedFrameBuffer out(output, output->_d()->isCpuCached() ?
++        MappedFrameBuffer::MapFlag::ReadWrite : MappedFrameBuffer::MapFlag::Write);
+ 	if (!in.isValid() || !out.isValid()) {
+ 		LOG(Debayer, Error) << "mmap-ing buffer(s) failed";
+ 		metadata.status = FrameMetadata::FrameError;
+ 		return;
+ 	}
++
++	const auto scratchPixels = nv12Pixels_;
++    auto restorePixels = utils::scope_exit{ [&]() { nv12Pixels_ = scratchPixels; } };
++    const Rectangle uncropped(0, 0, window_.width, window_.height);
++    const Rectangle requestedCrop = output->request() ?
++        output->request()->controls().get(controls::ScalerCrop).value_or(uncropped) : uncropped;
++    const size_t directYSize = size_t(nv12Stride_) * window_.height;
++    const size_t directUvSize = size_t(nv12Stride_) * ((window_.height + 1) / 2);
++    const bool directCachedOutput = nv12Output_ && !raw64Scratch_ &&
++        uint64_t(window_.width) * window_.height <= 2073600 &&
++        requestedCrop == uncropped && output->_d()->isCpuCached() &&
++        output->planes().size() == 2 &&
++        output->planes()[0].fd == output->planes()[1].fd &&
++        output->planes()[1].offset == output->planes()[0].offset + directYSize &&
++        out.planes().size() == 2 && out.planes()[0].size() >= directYSize &&
++        out.planes()[1].size() >= directUvSize &&
++        out.planes()[1].data() == out.planes()[0].data() + directYSize;
++    if (directCachedOutput) {
++        nv12Pixels_ = {out.planes()[0].data(), directYSize + directUvSize};
++    }
++    if (frame == 0)
++        LOG(Debayer, Info) << "NV12 direct cached output=" << directCachedOutput;
++
+ 
+ 	rawabi::Request rawRequest;
+ 	bool useRaw64 = raw64Client_ && raw64Scratch_ && raw64Pattern_ >= 0 &&
+@@ -1458,8 +1482,10 @@
+ 						window_.width, window_.height, libyuv::kFilterBilinear);
+ 					if (ret) metadata.status = FrameMetadata::FrameError;
+ 				} else {
+-					if (!lumaCopied) memcpy(dstY, y, ySize);
+-					memcpy(dstUV, uv, uvSize);
++					if (!directCachedOutput) {
++                        if (!lumaCopied) memcpy(dstY, y, ySize);
++                        memcpy(dstUV, uv, uvSize);
++                    }
+ 				}
+ 			}
+ 		}

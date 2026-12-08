@@ -1,0 +1,86 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -9,6 +9,7 @@
+ #include "osprey_crop.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cmath>
+ #include <cstdlib>
+ #include <iterator>
+@@ -2184,6 +2185,7 @@
+ 		return -EBUSY;
+ 	}
+ 
++	const auto rawAllocationStart = std::chrono::steady_clock::now();
+ 	if (data->useConversion_ && !data->rawStream_) {
+ 		/*
+ 		 * When using the converter allocate a fixed number of internal
+@@ -2225,6 +2227,9 @@
+ 		return ret;
+ 	}
+ 
++	LOG(SimplePipeline, Info) << "OspreyRawAllocation size=" << data->streams_[0].configuration().size
++		<< " count=" << data->conversionBuffers_.size()
++		<< " us=" << std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - rawAllocationStart).count();
+ 	video->bufferReady.connect(data, &SimpleCameraData::imageBufferReady);
+ 
+ 	data->delayedCtrls_->reset();
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -12,6 +12,7 @@
+ #include "debayer_cpu.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #if defined(__ARM_NEON)
+ #include <arm_neon.h>
+ #endif
+@@ -1236,6 +1237,8 @@
+ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, const DebayerParams &params)
+ {
+ 	bench_.startFrame();
++	const auto ispStart = std::chrono::steady_clock::now();
++	auto rawDone = ispStart;
+ 
+ 	std::vector<DmaSyncer> dmaSyncers;
+ 
+@@ -1251,6 +1254,10 @@
+ 
+ 	stats_->startFrame(frame);
+ 	auto complete = utils::scope_exit{ [&]() {
++		if (window_.width * window_.height > 8000000)
++			LOG(Debayer, Info) << "OspreyRawISP size=" << window_
++				<< " raw_us=" << std::chrono::duration_cast<std::chrono::microseconds>(rawDone - ispStart).count()
++				<< " total_us=" << std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - ispStart).count();
+ 		dmaSyncers.clear();
+ 		bench_.finishFrame();
+ 		stats_->finishFrame(frame, 0, metadata.status != FrameMetadata::FrameError);
+@@ -1286,6 +1293,7 @@
+ 		conversionResult = conversionResult_;
+ 	}
+ 
++	rawDone = std::chrono::steady_clock::now();
+     const int noiseMode = output->request() ?
+         output->request()->controls().get(controls::draft::NoiseReductionMode).value_or(controls::draft::NoiseReductionModeFast) :
+         controls::draft::NoiseReductionModeFast;
+--- a/src/android/jpeg/encoder_libjpeg.cpp
++++ b/src/android/jpeg/encoder_libjpeg.cpp
+@@ -378,7 +378,7 @@
+ 				  static_cast<const JOCTET *>(exifData.data()),
+ 				  exifData.size());
+ 
+-	LOG(JPEG, Debug) << "JPEG Encode Starting:" << compress_.image_width
++	LOG(JPEG, Info) << "JPEG Encode Starting:" << compress_.image_width
+ 			 << "x" << compress_.image_height;
+ 
+ 	if (raw420_) {
+@@ -391,7 +391,7 @@
+ 		compressRGB(src);
+ 
+ 	jpeg_finish_compress(&compress_);
+-	LOG(JPEG, Debug) << "JPEG raw420=" << raw420_ << " size="
++	LOG(JPEG, Info) << "JPEG raw420=" << raw420_ << " size="
+ 		<< compress_.image_width << "x" << compress_.image_height << " encode-us="
+ 		<< std::chrono::duration_cast<std::chrono::microseconds>(
+ 			std::chrono::steady_clock::now() - started).count();

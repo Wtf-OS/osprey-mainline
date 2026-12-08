@@ -1,0 +1,11 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -2106,7 +2106,7 @@
+ 	inputCfg.stride = captureFormat.planes[0].bpl;
+ 	/* Supply both ping-pong slots while processing preview; bound full-resolution RAM. */
+ 	data->conversionBufferCount_ = data->swIsp_ ?
+-		(inputCfg.size.width * inputCfg.size.height <= 8000000 ? 4 : 3) : kNumInternalBuffers;
++		(inputCfg.size.width * inputCfg.size.height <= 8000000 ? 4 : 2) : kNumInternalBuffers;
+ 	inputCfg.bufferCount = data->conversionBufferCount_;
+ 
+ 	if (data->converter_) {

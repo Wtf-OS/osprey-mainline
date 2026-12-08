@@ -70,5 +70,43 @@
       "patches/packages_modules_Bluetooth/01-0aae7d49c584.patch"
     ],
     "publication": "patches-only"
+  },
+  {
+    "path": "external/iptables",
+    "base_commit": "df1a07fd3d0c157a71a4c157cc728062a01032b2",
+    "commit": "e13775c6dd915dcf31b930a774f791539a078545",
+    "patches": [
+      "patches/external_iptables/01-e13775c6dd91.patch"
+    ],
+    "publication": "patches-only"
+  },
+  {
+    "path": "frameworks/ex",
+    "base_commit": "4080c2d3e5a6387e0d064ce5744d56fc6a7c9bb7",
+    "commit": "f7aa87262163a56e97d6f870095d1f05e6952bf4",
+    "patches": [
+      "patches/frameworks_ex/01-f7aa87262163.patch"
+    ],
+    "publication": "patches-only"
+  },
+  {
+    "path": "system/sepolicy",
+    "base_commit": "d61fd80832f558d52de026097d30d695634e8b0f",
+    "commit": "55dad75c06a1d9ae0e08a218f92343f8d696837a",
+    "patches": [
+      "patches/system_sepolicy/01-55dad75c06a1.patch"
+    ],
+    "publication": "patches-only"
+  },
+  {
+    "path": "external/v4l2_codec2",
+    "base_commit": "6685af1c65467d0b550d7b904418f65059bc3cbb",
+    "commit": "03aaca88b7baff2339706c5e046171b656beee38",
+    "patches": [
+      "patches/external_v4l2_codec2/01-b756574d28a1.patch",
+      "patches/external_v4l2_codec2/02-d63df014ff2b.patch",
+      "patches/external_v4l2_codec2/03-03aaca88b7ba.patch"
+    ],
+    "publication": "patches-only"
   }
 ]

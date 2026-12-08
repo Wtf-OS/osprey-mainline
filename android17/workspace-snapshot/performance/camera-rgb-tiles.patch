@@ -1,0 +1,200 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -181,8 +181,9 @@
+ 	void setupInputMemcpy(const uint8_t *linePointers[]);
+ 	void shiftLinePointers(const uint8_t *linePointers[], const uint8_t *src);
+ 	void memcpyNextLine(const uint8_t *linePointers[]);
+-	void process2(uint32_t frame, const uint8_t *src, uint8_t *dst);
+-	void process4(uint32_t frame, const uint8_t *src, uint8_t *dst);
++	int process2(uint32_t frame, const uint8_t *src, uint8_t *dst);
++	int process4(uint32_t frame, const uint8_t *src, uint8_t *dst);
++	int convertRows(unsigned int first, unsigned int count);
+ 
+ 	/* Max. supported Bayer pattern height is 4, debayering this requires 5 lines */
+ 	static constexpr unsigned int kMaxLineBuffers = 5;
+@@ -195,6 +196,7 @@
+ 	unsigned int lineBufferPadding_;
+ 	unsigned int lineBufferIndex_;
+ 	std::vector<uint8_t> lineBuffers_[kMaxLineBuffers];
++	std::vector<uint8_t> rgbRows_;
+ 	bool enableInputMemcpy_;
+ };
+ 
+@@ -811,20 +813,21 @@
+ 	nv12Output_ = outputCfg.pixelFormat == formats::NV12;
+ 	nv12Stride_ = outputCfg.stride;
+ 	if (nv12Output_) {
+-		/* ponytail: one RGB intermediate; fuse conversion if CPU cost requires it. */
+ 		outputConfig_.stride = outputCfg.size.width * 4;
+-		rgbBuffer_.resize(outputConfig_.stride * outputCfg.size.height);
++		const size_t lumaSize = size_t(nv12Stride_) * outputCfg.size.height;
++		const size_t smallLuma = size_t((outputCfg.size.width + 1) / 2) * ((outputCfg.size.height + 1) / 2);
++		lumaBuffer_.resize(lumaDenoise_ ? std::min(size_t(outputConfig_.stride) * outputCfg.size.height, lumaSize + smallLuma) : 0);
+ 		nv12Buffer_.resize(nv12Stride_ * (outputCfg.size.height + (outputCfg.size.height + 1) / 2));
+ 		const size_t chromaWidth = (outputCfg.size.width / 2 + 1) / 2;
+ 		const size_t chromaHeight = (outputCfg.size.height + 3) / 4;
+ 		chromaBuffer_.resize(chromaDenoise_ ? chromaWidth * chromaHeight * 2 : 0);
+ 	} else {
+-		rgbBuffer_.clear();
++		lumaBuffer_.clear();
+ 		nv12Buffer_.clear();
+ 		chromaBuffer_.clear();
+ 	}
+ 	/* Release full-resolution scratch memory when returning to preview. */
+-	rgbBuffer_.shrink_to_fit();
++	lumaBuffer_.shrink_to_fit();
+ 	nv12Buffer_.shrink_to_fit();
+ 	chromaBuffer_.shrink_to_fit();
+ 
+@@ -879,6 +882,9 @@
+ 
+ 	yStart_ = yStart;
+ 	yEnd_ = yEnd;
++	rgbRows_.resize(debayer_->nv12Output_ && yStart < yEnd ?
++		debayer_->outputConfig_.stride * inputConfig.patternSize.height : 0);
++	rgbRows_.shrink_to_fit();
+ 
+ 	/* pad with patternSize.Width on both left and right side */
+ 	lineBufferPadding_ = inputConfig.patternSize.width * inputConfig.bpp / 8;
+@@ -982,24 +988,13 @@
+ 	/* Adjust src to top left corner of the window */
+ 	src += (window.y + yStart_) * debayer_->inputConfig_.stride +
+ 	       window.x * debayer_->inputConfig_.bpp / 8;
+-	/* Adjust dst for yStart_ */
+-	dst += yStart_ * debayer_->outputConfig_.stride;
+-
+-	if (debayer_->inputConfig_.patternSize.height == 2)
+-		process2(frame, src, dst);
++	if (debayer_->nv12Output_)
++		dst = rgbRows_.data();
+ 	else
+-		process4(frame, src, dst);
+-
+-	int ret = 0;
+-	if (debayer_->nv12Output_ && yStart_ < yEnd_) {
+-		const size_t stride = debayer_->nv12Stride_;
+-		uint8_t *y = debayer_->nv12Buffer_.data() + yStart_ * stride;
+-		uint8_t *uv = debayer_->nv12Buffer_.data() + window.height * stride + (yStart_ / 2) * stride;
+-		// Bayer-aligned bands own complete UV rows; reuse the existing workers.
+-		ret = colourToNv12(dst, debayer_->outputConfig_.stride,
+-				   y, stride, uv, stride, window.width, yEnd_ - yStart_,
+-				   debayer_->colourBoost_);
+-	}
++		dst += yStart_ * debayer_->outputConfig_.stride;
++
++	const int ret = debayer_->inputConfig_.patternSize.height == 2 ?
++		process2(frame, src, dst) : process4(frame, src, dst);
+ 
+ 	debayer_->workPendingMutex_.lock();
+ 	if (ret)
+@@ -1009,7 +1004,19 @@
+ 	debayer_->workPendingCv_.notify_one();
+ }
+ 
+-void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst)
++int DebayerCpuThread::convertRows(unsigned int first, unsigned int count)
++{
++	if (!debayer_->nv12Output_)
++		return 0;
++	const size_t stride = debayer_->nv12Stride_;
++	uint8_t *y = debayer_->nv12Buffer_.data() + first * stride;
++	uint8_t *uv = debayer_->nv12Buffer_.data() + debayer_->window_.height * stride + (first / 2) * stride;
++	return colourToNv12(rgbRows_.data(), debayer_->outputConfig_.stride,
++			    y, stride, uv, stride, debayer_->window_.width, count,
++			    debayer_->colourBoost_);
++}
++
++int DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ {
+ 	unsigned int outputStride = debayer_->outputConfig_.stride;
+ 	unsigned int inputStride = debayer_->inputConfig_.stride;
+@@ -1044,6 +1051,7 @@
+ 	 * single thread rendering y goes from 0 to window.height.
+ 	 */
+ 	for (unsigned int y = yStart_; y < yEnd; y += 2) {
++		if (debayer_->nv12Output_) dst = rgbRows_.data();
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+ 		debayer_->stats_->processLine0(frame, y, linePointers, threadIndex_);
+@@ -1056,9 +1064,12 @@
+ 		debayer_->debayer1(dst, linePointers);
+ 		src += inputStride;
+ 		dst += outputStride;
++		int ret = convertRows(y, 2);
++		if (ret) return ret;
+ 	}
+ 
+ 	if (window.y == 0 && yEnd_ == window.height) {
++		if (debayer_->nv12Output_) dst = rgbRows_.data();
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+ 		debayer_->stats_->processLine0(frame, yEnd, linePointers, threadIndex_);
+@@ -1072,10 +1083,12 @@
+ 		debayer_->debayer1(dst, linePointers);
+ 		src += inputStride;
+ 		dst += outputStride;
+-	}
+-}
+-
+-void DebayerCpuThread::process4(uint32_t frame, const uint8_t *src, uint8_t *dst)
++		return convertRows(yEnd, 2);
++	}
++	return 0;
++}
++
++int DebayerCpuThread::process4(uint32_t frame, const uint8_t *src, uint8_t *dst)
+ {
+ 	unsigned int outputStride = debayer_->outputConfig_.stride;
+ 	unsigned int inputStride = debayer_->inputConfig_.stride;
+@@ -1100,6 +1113,7 @@
+ 	 * single thread rendering y goes from 0 to window.height.
+ 	 */
+ 	for (unsigned int y = yStart_; y < yEnd_; y += 4) {
++		if (debayer_->nv12Output_) dst = rgbRows_.data();
+ 		shiftLinePointers(linePointers, src);
+ 		memcpyNextLine(linePointers);
+ 		debayer_->stats_->processLine0(frame, y, linePointers, threadIndex_);
+@@ -1125,7 +1139,10 @@
+ 		debayer_->debayer3(dst, linePointers);
+ 		src += inputStride;
+ 		dst += outputStride;
+-	}
++		int ret = convertRows(y, 4);
++		if (ret) return ret;
++	}
++	return 0;
+ }
+ 
+ void DebayerCpu::updateGammaTable(const DebayerParams &params)
+@@ -1258,7 +1275,7 @@
+ 		thread->invokeMethod(&DebayerCpuThread::process,
+ 				     ConnectionTypeQueued, frame,
+ 				     in.planes()[0].data(),
+-				     nv12Output_ ? rgbBuffer_.data() : out.planes()[0].data());
++				     nv12Output_ ? nullptr : out.planes()[0].data());
+ 
+ 	int conversionResult;
+ 	{
+@@ -1320,9 +1337,9 @@
+ 				const int width = window_.width, height = window_.height;
+ 				const int halfWidth = (width + 1) / 2, halfHeight = (height + 1) / 2;
+ 				const size_t smallSize = halfWidth * halfHeight;
+-				if (rgbBuffer_.size() >= smallSize + ySize) {
++				if (lumaBuffer_.size() >= smallSize + ySize) {
+ 					uint8_t *original = y;
+-					uint8_t *small = rgbBuffer_.data(), *smooth = small + smallSize;
++					uint8_t *small = lumaBuffer_.data(), *smooth = small + smallSize;
+ 					ret = libyuv::ScalePlane(original, nv12Stride_, width, height,
+ 								 small, halfWidth, halfWidth, halfHeight, libyuv::kFilterBox);
+ 					if (!ret)
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -149,7 +149,7 @@
+ 	bool ccmEnabled_;
+ 	bool nv12Output_ = false;
+ 	unsigned int nv12Stride_ = 0;
+-	std::vector<uint8_t> rgbBuffer_;
++	std::vector<uint8_t> lumaBuffer_;
+ 	std::vector<uint8_t> nv12Buffer_;
+ 	bool chromaDenoise_ = false;
+ 	bool colourBoost_ = false;

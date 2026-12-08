@@ -1,0 +1,11 @@
+--- a/src/com/android/camera/one/v2/OneCameraImpl.java
++++ b/src/com/android/camera/one/v2/OneCameraImpl.java
+@@ -503,6 +503,8 @@
+                 if (mIsClosed) return;
+                 try {
+                     mCaptureSession.stopRepeating();
++                    // Discard obsolete preview frames after focus has locked.
++                    mCaptureSession.abortCaptures();
+                     mDevice.createCaptureSession(java.util.Collections.singletonList(
+                             mCaptureImageReader.getSurface()),
+                             new CameraCaptureSession.StateCallback() {

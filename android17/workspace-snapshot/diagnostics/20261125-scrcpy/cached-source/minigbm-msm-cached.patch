@@ -1,0 +1,155 @@
+diff --git a/msm.c b/msm.c
+index d96cd61..d6e602a 100644
+--- a/msm.c
++++ b/msm.c
+@@ -16,6 +16,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <sys/mman.h>
++#include <time.h>
+ #include <xf86drm.h>
+ 
+ #include "drv_helpers.h"
+@@ -36,11 +37,18 @@
+ 
+ #define MSM_UBWC_TILING 1
+ 
++#ifndef MSM_INFO_GET_FLAGS
++#define MSM_INFO_GET_FLAGS 0x05
++#endif
++
+ static const uint32_t render_target_formats[] = { DRM_FORMAT_ABGR8888,	   DRM_FORMAT_ARGB8888,
+ 						  DRM_FORMAT_RGB565,	   DRM_FORMAT_XBGR8888,
+ 						  DRM_FORMAT_XRGB8888,	   DRM_FORMAT_ABGR2101010,
+ 						  DRM_FORMAT_ABGR16161616F };
+ 
++static const uint32_t encoder_rgb_formats[] = { DRM_FORMAT_ABGR8888, DRM_FORMAT_XBGR8888,
++					       DRM_FORMAT_ARGB8888, DRM_FORMAT_XRGB8888 };
++
+ static const uint32_t texture_source_formats[] = { DRM_FORMAT_NV12, DRM_FORMAT_R8,
+ 						   DRM_FORMAT_YVU420, DRM_FORMAT_YVU420_ANDROID,
+ 						   DRM_FORMAT_P010 };
+@@ -248,6 +256,15 @@ static int msm_init(struct driver *drv)
+ 			       BO_USE_CAMERA_READ | BO_USE_CAMERA_WRITE | BO_USE_SCANOUT |
+ 				   BO_USE_HW_VIDEO_ENCODER);
+ 
++	/*
++	 * Keep the encoder usage on linear RGB screen captures. Without a combination
++	 * cros_gralloc drops BO_USE_HW_VIDEO_ENCODER and msm_encoder_rgb_source() cannot
++	 * tell these CPU-converted encoder inputs from ordinary render targets.
++	 */
++	for (size_t i = 0; i < ARRAY_SIZE(encoder_rgb_formats); i++)
++		drv_modify_combination(drv, encoder_rgb_formats[i], &LINEAR_METADATA,
++				       BO_USE_HW_VIDEO_ENCODER);
++
+ 	/*
+ 	 * R8 format is used for Android's HAL_PIXEL_FORMAT_BLOB and is used for JPEG snapshots
+ 	 * from camera and input/output from hardware decoder/encoder.
+@@ -306,6 +323,32 @@ static bool msm_cpu_only_blob(const struct bo *bo)
+ 	       (bo->meta.use_flags & cpu) && !(bo->meta.use_flags & ~(cpu | BO_USE_LINEAR));
+ }
+ 
++/*
++ * RGB screen captures for video encoders are converted to YUV by the CPU. Reading
++ * write-combined memory is an order of magnitude slower than reading cached memory, so
++ * these use cached BOs, kept coherent by msm_bo_invalidate() and msm_bo_unmap().
++ */
++static bool msm_encoder_rgb_source(const struct bo *bo)
++{
++	switch (bo->meta.format) {
++	case DRM_FORMAT_ABGR8888:
++	case DRM_FORMAT_XBGR8888:
++	case DRM_FORMAT_ARGB8888:
++	case DRM_FORMAT_XRGB8888:
++		break;
++	default:
++		return false;
++	}
++	return (bo->meta.use_flags & BO_USE_HW_VIDEO_ENCODER) &&
++	       (bo->meta.use_flags & BO_USE_SW_READ_OFTEN) &&
++	       !(bo->meta.use_flags & BO_USE_PROTECTED);
++}
++
++static bool msm_bo_needs_cpu_sync(const struct bo *bo)
++{
++	return bo->meta.cached && !msm_cpu_only_blob(bo);
++}
++
+ static int msm_bo_create_for_modifier(struct bo *bo, uint32_t width, uint32_t height,
+ 				      uint32_t format, const uint64_t modifier)
+ {
+@@ -316,8 +359,14 @@ static int msm_bo_create_for_modifier(struct bo *bo, uint32_t width, uint32_t he
+ 	msm_calculate_layout(bo);
+ 
+     /* Cached CPU-only blobs never reach devices needing cache maintenance. */
+-    bo->meta.cached = modifier == DRM_FORMAT_MOD_LINEAR && msm_cpu_only_blob(bo);
+-    req.flags = bo->meta.cached ? MSM_BO_CACHED : (MSM_BO_WC | MSM_BO_SCANOUT);
++    bo->meta.cached = modifier == DRM_FORMAT_MOD_LINEAR &&
++                      (msm_cpu_only_blob(bo) || msm_encoder_rgb_source(bo));
++    if (!bo->meta.cached)
++        req.flags = MSM_BO_WC | MSM_BO_SCANOUT;
++    else if (msm_cpu_only_blob(bo))
++        req.flags = MSM_BO_CACHED;
++    else
++        req.flags = MSM_BO_CACHED | MSM_BO_SCANOUT;
+ 	req.size = bo->meta.total_size;
+ 
+ 	ret = drmIoctl(bo->drv->fd, DRM_IOCTL_MSM_GEM_NEW, &req);
+@@ -379,10 +428,47 @@ static void *msm_bo_map(struct bo *bo, struct vma *vma, uint32_t map_flags)
+ 	}
+ 	vma->length = bo->meta.total_size;
+ 
++	/* Imported BOs do not carry the allocator's cache choice; ask the kernel. */
++	struct drm_msm_gem_info flags = { .handle = bo->handle.u32, .flags = MSM_INFO_GET_FLAGS };
++	if (!drmIoctl(bo->drv->fd, DRM_IOCTL_MSM_GEM_INFO, &flags))
++		bo->meta.cached = (flags.offset & MSM_BO_CACHE_MASK) == MSM_BO_CACHED;
++
+ 	return mmap(0, bo->meta.total_size, drv_get_prot(map_flags), MAP_SHARED, bo->drv->fd,
+ 		    req.offset);
+ }
+ 
++static int msm_bo_invalidate(struct bo *bo, struct mapping *mapping)
++{
++	struct drm_msm_gem_cpu_prep req = { .handle = bo->handle.u32, .op = MSM_PREP_READ };
++	struct timespec now;
++	int ret;
++
++	if (!msm_bo_needs_cpu_sync(bo))
++		return 0;
++
++	if (mapping->vma->map_flags & BO_MAP_WRITE)
++		req.op |= MSM_PREP_WRITE;
++	/* The timeout is an absolute CLOCK_MONOTONIC time. */
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	req.timeout.tv_sec = now.tv_sec + 1;
++	req.timeout.tv_nsec = now.tv_nsec;
++	ret = drmIoctl(bo->drv->fd, DRM_IOCTL_MSM_GEM_CPU_PREP, &req);
++	if (ret)
++		drv_loge("DRM_IOCTL_MSM_GEM_CPU_PREP failed with %s\n", strerror(errno));
++	return ret ? -errno : 0;
++}
++
++static int msm_bo_unmap(struct bo *bo, struct vma *vma)
++{
++	if (msm_bo_needs_cpu_sync(bo) && (vma->map_flags & BO_MAP_WRITE)) {
++		struct drm_msm_gem_cpu_fini req = { .handle = bo->handle.u32 };
++
++		if (drmIoctl(bo->drv->fd, DRM_IOCTL_MSM_GEM_CPU_FINI, &req))
++			drv_loge("DRM_IOCTL_MSM_GEM_CPU_FINI failed with %s\n", strerror(errno));
++	}
++	return drv_bo_munmap(bo, vma);
++}
++
+ const struct backend backend_msm = {
+ 	.name = "msm",
+ 	.init = msm_init,
+@@ -392,7 +478,8 @@ const struct backend backend_msm = {
+ 	.bo_import = drv_prime_bo_import,
+ 	.bo_export = drv_prime_bo_export,
+ 	.bo_map = msm_bo_map,
+-	.bo_unmap = drv_bo_munmap,
++	.bo_unmap = msm_bo_unmap,
++	.bo_invalidate = msm_bo_invalidate,
+ 	.resolve_format_and_use_flags = drv_resolve_format_and_use_flags_helper,
+ };
+ #endif /* DRV_MSM */

@@ -1,0 +1,9 @@
+service vendor.osprey-radio /vendor/bin/hw/android.hardware.radio-service.osprey
+    class late_start
+    user root
+    group radio root
+    disabled
+
+on property:init.svc.vendor.osprey-modem=running
+    start vendor.osprey-radio
+

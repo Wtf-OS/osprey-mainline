@@ -1,0 +1,16 @@
+--- a/packages/apps/Camera2/src/com/android/camera/one/v2/OneCameraImpl.java
++++ b/packages/apps/Camera2/src/com/android/camera/one/v2/OneCameraImpl.java
+@@ -1002,12 +1002,7 @@
+         } else {
+             // Since this is not an HDR+ session, we will just save the
+             // result.
+-            try {
+-                mCaptureSession.stopRepeating();
+-                mCaptureSession.abortCaptures();
+-            } catch (CameraAccessException | IllegalStateException e) {
+-                Log.w(TAG, "Could not drain full-resolution preview", e);
+-            }
++            // The JPEG-only session has one completed request and no repeating stream.
+             byte[] imageBytes = acquireJpegBytesAndClose(capture.image);
+             // Placeholder persistence performs synchronous IO; keep it off the camera handler.
+             AsyncTask.SERIAL_EXECUTOR.execute(() ->

@@ -1,0 +1,218 @@
+--- a/src/com/android/camera/one/v2/OneCameraImpl.java
++++ b/src/com/android/camera/one/v2/OneCameraImpl.java
+@@ -168,7 +168,12 @@
+     private final File mRawDirectory;
+ 
+     /** Current CONTROL_AF_MODE request to Camera2 API. */
+-    private int mControlAFMode = CameraMetadata.CONTROL_AF_MODE_AUTO;
++    private final int mDefaultAFMode;
++    private int mControlAFMode;
++    private boolean mWaitForAfLock;
++    private CaptureRequest mAfCaptureRequest;
++    private long mAfCaptureFrameNumber = Long.MAX_VALUE;
++    private Runnable mAfCaptureTimeout;
+     /** Last OneCamera.AutoFocusState reported. */
+     private AutoFocusState mLastResultAFState = AutoFocusState.INACTIVE;
+     /** Flag to take a picture when the lens is stopped. */
+@@ -185,8 +190,12 @@
+         public void run() {
+             mAFRegions = ZERO_WEIGHT_3A_REGION;
+             mAERegions = ZERO_WEIGHT_3A_REGION;
+-            mControlAFMode = CameraMetadata.CONTROL_AF_MODE_AUTO;
+-            repeatingPreview(null);
++            if (mIsClosed) return;
++            mControlAFMode = mDefaultAFMode;
++            if (!mCaptureBusy && !mStillSession && mCaptureSession != null) {
++                sendAfTrigger(CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);
++                repeatingPreview(null);
++            }
+         }
+     };
+ 
+@@ -239,6 +248,7 @@
+                 @Override
+                 public void onCaptureCompleted(CameraCaptureSession session,
+                         CaptureRequest request, TotalCaptureResult result) {
++                    if (request == mAfCaptureRequest) mAfCaptureFrameNumber = result.getFrameNumber();
+                     autofocusStateChangeDispatcher(result);
+                     // This checks for a HAL implementation error where
+                     // TotalCaptureResult
+@@ -363,7 +373,8 @@
+             com.android.camera.async.Observable<Integer> exposureSetting) {
+         mFlashSetting = flashSetting;
+         mExposureSetting = exposureSetting;
+-        mControlAFMode = CameraMetadata.CONTROL_AF_MODE_AUTO;
++        mDefaultAFMode = preferredAfMode(characteristics);
++        mControlAFMode = mDefaultAFMode;
+         mDevice = device;
+         mCharacteristics = characteristics;
+         mLensRange = LensRangeCalculator.getDiopterToRatioCalculator(characteristics);
+@@ -392,16 +403,62 @@
+         Log.d(TAG, "New Camera2 based OneCameraImpl created.");
+     }
+ 
++    private static int preferredAfMode(CameraCharacteristics characteristics) {
++        int fallback = CameraMetadata.CONTROL_AF_MODE_OFF;
++        int[] modes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
++        if (modes != null) {
++            for (int mode : modes) {
++                if (mode == CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE) return mode;
++                if (mode == CameraMetadata.CONTROL_AF_MODE_AUTO) fallback = mode;
++            }
++        }
++        return fallback;
++    }
++
++    private void cancelAfCaptureWait() {
++        mWaitForAfLock = false;
++        mTakePictureWhenLensIsStopped = false;
++        mAfCaptureRequest = null;
++        mAfCaptureFrameNumber = Long.MAX_VALUE;
++        if (mAfCaptureTimeout != null) mCameraHandler.removeCallbacks(mAfCaptureTimeout);
++        mAfCaptureTimeout = null;
++    }
++
++    private boolean sendAfTrigger(int trigger) {
++        if (mIsClosed || mStillSession || mCaptureSession == null || mPreviewSurface == null) return false;
++        try {
++            CaptureRequest.Builder builder = mDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
++            builder.addTarget(mPreviewSurface);
++            addBaselineCaptureKeysToRequest(builder);
++            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, trigger);
++            CaptureRequest request = builder.build();
++            if (mWaitForAfLock && trigger == CameraMetadata.CONTROL_AF_TRIGGER_START) {
++                mAfCaptureRequest = request;
++                mAfCaptureFrameNumber = Long.MAX_VALUE;
++            }
++            mCaptureSession.capture(request, mCaptureCallback, mCameraHandler);
++            return true;
++        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
++            Log.e(TAG, "Could not send AF trigger", e);
++            return false;
++        }
++    }
++
+     /**
+      * Take picture, initiating an auto focus scan if needed.
+      */
+     @Override
+     public void takePicture(final PhotoCaptureParameters params, final CaptureSession session) {
++        mCameraHandler.post(() -> takePictureOnHandler(params, session));
++    }
++
++    private void takePictureOnHandler(final PhotoCaptureParameters params, final CaptureSession session) {
+         // Do not do anything when a picture is already requested.
+         if (mCaptureBusy || mIsClosed) {
+             return;
+         }
+ 
++        mCameraHandler.removeCallbacks(mReturnToContinuousAFRunnable);
+         mCaptureBusy = true;
+         // Not ready until the picture comes back.
+         broadcastReadyState(false);
+@@ -415,14 +472,21 @@
+         mLastPictureCallback = params.callback;
+         mTakePictureStartMillis = SystemClock.uptimeMillis();
+ 
+-        // This class implements a very simple version of AF, which
+-        // only delays capture if the lens is scanning.
+-        if (mLastResultAFState == AutoFocusState.ACTIVE_SCAN) {
+-            Log.v(TAG, "Waiting until scan is done before taking shot.");
++        if (mControlAFMode != CameraMetadata.CONTROL_AF_MODE_OFF) {
++            mWaitForAfLock = true;
+             mTakePictureWhenLensIsStopped = true;
++            mAfCaptureTimeout = () -> {
++                if (!mWaitForAfLock || mIsClosed) return;
++                restorePreview();
++                params.callback.onPictureTakingFailed();
++            };
++            if (sendAfTrigger(CameraMetadata.CONTROL_AF_TRIGGER_START)) {
++                mCameraHandler.postDelayed(mAfCaptureTimeout, 6000);
++            } else {
++                restorePreview();
++                params.callback.onPictureTakingFailed();
++            }
+         } else {
+-            // We could do CONTROL_AF_TRIGGER_START and wait until lens locks,
+-            // but this would slow down the capture.
+             takePictureNow(params, session);
+         }
+     }
+@@ -549,6 +613,7 @@
+             Log.e(TAG, "Could not abort captures in progress.");
+         }
+         mIsClosed = true;
++        cancelAfCaptureWait();
+         mCameraThread.quitSafely();
+         mDevice.close();
+     }
+@@ -688,6 +753,11 @@
+                     mAFRegions = ZERO_WEIGHT_3A_REGION;
+                     mAERegions = ZERO_WEIGHT_3A_REGION;
+                     mCropRegion = cropRegionForZoom(mZoomValue);
++                    if (mCaptureBusy && mControlAFMode == CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE &&
++                            !sendAfTrigger(CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)) {
++                        listener.onSetupFailed();
++                        return;
++                    }
+                     boolean success = repeatingPreview(null);
+                     if (success) {
+                         if (mCaptureBusy) {
+@@ -763,7 +833,14 @@
+             builder = mDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+             builder.addTarget(mPreviewSurface);
+             builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
+-            mControlAFMode = CameraMetadata.CONTROL_AF_MODE_AUTO;
++            mControlAFMode = mDefaultAFMode;
++            if (mControlAFMode == CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE) {
++                if (!sendAfTrigger(CameraMetadata.CONTROL_AF_TRIGGER_CANCEL) ||
++                        !sendAfTrigger(CameraMetadata.CONTROL_AF_TRIGGER_START)) return;
++                repeatingPreview(tag);
++                resumeContinuousAFAfterDelay(FOCUS_HOLD_MILLIS);
++                return;
++            }
+             addBaselineCaptureKeysToRequest(builder);
+             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+             builder.setTag(tag);
+@@ -809,10 +886,12 @@
+                 resultAFState == AutoFocusState.PASSIVE_FOCUSED ||
+                 resultAFState == AutoFocusState.PASSIVE_UNFOCUSED;
+ 
+-        if (mTakePictureWhenLensIsStopped && lensIsStopped) {
++        if (mTakePictureWhenLensIsStopped && lensIsStopped &&
++                (!mWaitForAfLock || (result.getFrameNumber() >= mAfCaptureFrameNumber &&
++                 (resultAFState == AutoFocusState.ACTIVE_FOCUSED || resultAFState == AutoFocusState.ACTIVE_UNFOCUSED)))) {
+             // Take the shot.
++            cancelAfCaptureWait();
+             mCameraHandler.post(mTakePictureRunnable);
+-            mTakePictureWhenLensIsStopped = false;
+         }
+ 
+         // Report state change when AF state has changed.
+@@ -824,6 +903,9 @@
+ 
+     @Override
+     public void triggerFocusAndMeterAtPoint(float nx, float ny) {
++        mCameraHandler.post(() -> {
++            if (mIsClosed || mCaptureBusy || mStillSession) return;
++
+         int sensorOrientation = mCharacteristics.get(
+                 CameraCharacteristics.SENSOR_ORIENTATION);
+         mAERegions = AutoFocusHelper.aeRegionsForNormalizedCoord(nx, ny, mCropRegion,
+@@ -832,6 +914,7 @@
+                 sensorOrientation);
+ 
+         sendAutoFocusTriggerCaptureRequest(RequestTag.TAP_TO_FOCUS);
++            });
+     }
+ 
+     @Override
+@@ -894,6 +977,8 @@
+      * image and capture data
+      */
+     private void restorePreview() {
++        cancelAfCaptureWait();
++        mControlAFMode = mDefaultAFMode;
+         mStillSession = false;
+         if (!mIsClosed) setupAsync(mPreviewSurface, mPreviewReadyCallback);
+     }

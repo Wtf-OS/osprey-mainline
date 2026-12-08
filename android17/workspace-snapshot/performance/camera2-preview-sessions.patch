@@ -1,0 +1,654 @@
+diff --git a/Android.bp b/Android.bp
+index 8487fd4..f56f1ae 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -55,6 +55,7 @@ android_app {
+     // Guava uses deprecated org.apache.http.legacy classes.
+     libs: ["org.apache.http.legacy.stubs.system"],
+ 
++    use_embedded_native_libs: true,
+     jni_libs: [
+         "libjni_tinyplanet",
+         "libjni_jpegutil",
+diff --git a/jni/jpegutil.h b/jni/jpegutil.h
+index a8066ed..42b5ca5 100644
+--- a/jni/jpegutil.h
++++ b/jni/jpegutil.h
+@@ -18,6 +18,7 @@
+ #include "math.h"
+ #include <array>
+ #include <cassert>
++#include <cstring>
+ #include <functional>
+ #include <memory>
+ #include <stdlib.h>
+@@ -240,20 +241,27 @@ const std::array<unsigned char*, ROWS> jpegutil::RowIterator<ROWS>::LoadAt(
+     }
+ 
+     int outX = 0;
+-    for (int idx = plane_start; idx >= min(plane_start, plane_end) &&
+-                                    idx <= max(plane_start, plane_end);
+-         idx += stride) {
+-      buf_ptrs[i][outX] = plane_.data[idx];
+-      outX++;
++    if (stride == 1) {
++      outX = plane_end - plane_start + 1;
++      std::memcpy(buf_ptrs[i], plane_.data + plane_start, outX);
++    } else if (stride == 2) {
++      outX = (plane_end - plane_start) / 2 + 1;
++      for (int x = 0; x < outX; x++) {
++        buf_ptrs[i][x] = plane_.data[plane_start + 2 * x];
++      }
++    } else {
++      for (int idx = plane_start; idx >= min(plane_start, plane_end) &&
++                                      idx <= max(plane_start, plane_end);
++           idx += stride) {
++        buf_ptrs[i][outX++] = plane_.data[idx];
++      }
+     }
+ 
+     // Fill the remaining right-edge of the buffer by extending the last
+     // value.
+     unsigned char right_padding_value = buf_ptrs[i][outX - 1];
+-    // TODO OPTIMIZE Use memset instead.
+-    for (; outX < padded_row_length_; outX++) {
+-      buf_ptrs[i][outX] = right_padding_value;
+-    }
++    std::memset(buf_ptrs[i] + outX, right_padding_value,
++                padded_row_length_ - outX);
+   }
+ 
+   return buf_ptrs;
+diff --git a/src/com/android/camera/Storage.java b/src/com/android/camera/Storage.java
+index 066ac3e..ab030d0 100644
+--- a/src/com/android/camera/Storage.java
++++ b/src/com/android/camera/Storage.java
+@@ -130,12 +130,17 @@ public class Storage {
+             Location location, int orientation, ExifInterface exif, byte[] data, int width,
+             int height, String mimeType) throws IOException {
+ 
+-        if (data.length > 0) {
+-            Bitmap bitmap = BitmapFactory.decodeByteArray(data, 0, data.length);
+-            return addImageToMediaStore(resolver, title, date, location, orientation, data.length,
+-                    bitmap, width, height, mimeType, exif);
++        if (data.length == 0) return null;
++        ContentValues values = getContentValuesForData(title, date, location, mimeType, true);
++        Uri uri = resolver.insert(Media.EXTERNAL_CONTENT_URI, values);
++        if (uri == null) throw new IOException("Could not create image in MediaStore");
++        try {
++            writeJpeg(uri, exif, data, width, height, orientation, resolver);
++            return uri;
++        } catch (IOException | RuntimeException failure) {
++            resolver.delete(uri, null, null);
++            throw failure;
+         }
+-        return null;
+     }
+ 
+     /**
+@@ -180,6 +185,22 @@ public class Storage {
+         return uri;
+     }
+ 
++    private void writeJpeg(Uri uri, ExifInterface exif, byte[] jpeg, int width,
++            int height, int orientation, ContentResolver resolver) throws IOException {
++        // Preserve the encoded image instead of decoding and recompressing it.
++        try (OutputStream os = resolver.openOutputStream(uri, "w")) {
++            if (os == null) throw new IOException("Could not open image output");
++            if (exif != null) exif.writeExif(jpeg, os);
++            else os.write(jpeg);
++        }
++        ContentValues values = new ContentValues();
++        values.put(Media.WIDTH, width);
++        values.put(Media.HEIGHT, height);
++        values.put(Media.ORIENTATION, orientation);
++        values.put(Media.IS_PENDING, 0);
++        resolver.update(uri, values, null, null);
++    }
++
+     private void writeBitmap(Uri uri, ExifInterface exif, Bitmap bitmap, ContentResolver resolver)
+             throws FileNotFoundException, IOException {
+         OutputStream os = resolver.openOutputStream(uri);
+@@ -292,9 +313,18 @@ public class Storage {
+     public Uri updateImage(Uri imageUri, ContentResolver resolver, String title, long date,
+            Location location, int orientation, ExifInterface exif,
+            byte[] jpeg, int width, int height, String mimeType) throws IOException {
+-        Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+-        return updateImage(imageUri, resolver, title, date, location, orientation, jpeg.length,
+-                bitmap, width, height, mimeType, exif);
++        if (isSessionUri(imageUri)) {
++            Uri resultUri = addImage(resolver, title, date, location, orientation,
++                    exif, jpeg, width, height, mimeType);
++            if (resultUri == null) throw new IOException("Could not save placeholder image");
++            sSessionsToContentUris.put(imageUri, resultUri);
++            sContentUrisToSessions.put(resultUri, imageUri);
++            return resultUri;
++        }
++        writeJpeg(imageUri, exif, jpeg, width, height, orientation, resolver);
++        ContentValues values = getContentValuesForData(title, date, location, mimeType, false);
++        resolver.update(imageUri, values, null, null);
++        return imageUri;
+     }
+ 
+     private Uri generateUniquePlaceholderUri() {
+@@ -354,27 +384,6 @@ public class Storage {
+         return parentFile.mkdirs();
+     }
+ 
+-    /** Updates the image values in MediaStore. */
+-    private Uri updateImage(Uri imageUri, ContentResolver resolver, String title,
+-            long date, Location location, int orientation, int jpegLength,
+-            Bitmap bitmap, int width, int height, String mimeType, ExifInterface exif) {
+-
+-        Uri resultUri = imageUri;
+-        if (isSessionUri(imageUri)) {
+-            // If this is a session uri, then we need to add the image
+-            resultUri = addImageToMediaStore(resolver, title, date, location, orientation,
+-                    jpegLength, bitmap, width, height, mimeType, exif);
+-            sSessionsToContentUris.put(imageUri, resultUri);
+-            sContentUrisToSessions.put(resultUri, imageUri);
+-        } else {
+-            // Update the MediaStore
+-            ContentValues values = getContentValuesForData(title, date, location, mimeType, false);
+-            resolver.update(imageUri, values, null, null);
+-            Log.i(TAG, "Image with uri: " + imageUri + " was updated in the MediaStore");
+-        }
+-        return resultUri;
+-    }
+-
+     private String generateFilepath(String title, String mimeType) {
+         return generateFilepath(DIRECTORY, title, mimeType);
+     }
+diff --git a/src/com/android/camera/data/CameraFilmstripDataAdapter.java b/src/com/android/camera/data/CameraFilmstripDataAdapter.java
+index c26c4e0..7e0b955 100644
+--- a/src/com/android/camera/data/CameraFilmstripDataAdapter.java
++++ b/src/com/android/camera/data/CameraFilmstripDataAdapter.java
+@@ -240,16 +240,17 @@ public class CameraFilmstripDataAdapter implements LocalFilmstripDataAdapter {
+     }
+ 
+     @Override
+-    public void updateItemAt(final int pos, FilmstripItem item) {
++    public void updateItemAt(int pos, FilmstripItem item) {
+         final Uri uri = item.getData().getUri();
+         int oldPos = findByContentUri(uri);
+         mFilmstripItems.set(pos, item);
+-        updateMetadataAt(pos, true /* forceItemUpdate */);
+-
+         if ((oldPos != -1) && (oldPos != pos)) {
+-            Log.v(TAG, "found duplicate data: " + uri);
+-            removeAt(oldPos);
++            // Removing a duplicate view must not delete its shared photo file.
++            FilmstripItem duplicate = mFilmstripItems.remove(oldPos);
++            if (mListener != null) mListener.onFilmstripItemRemoved(oldPos, duplicate);
++            if (oldPos < pos) pos--;
+         }
++        updateMetadataAt(pos, true /* forceItemUpdate */);
+     }
+ 
+     private void insertItem(FilmstripItem item) {
+diff --git a/src/com/android/camera/data/FilmstripItemList.java b/src/com/android/camera/data/FilmstripItemList.java
+index a2979e5..378617e 100644
+--- a/src/com/android/camera/data/FilmstripItemList.java
++++ b/src/com/android/camera/data/FilmstripItemList.java
+@@ -69,7 +69,8 @@ public class FilmstripItemList {
+     public synchronized FilmstripItem remove(int index) {
+         try {
+             FilmstripItem removedItem = mList.remove(index);
+-            mUriMap.remove(removedItem);
++            Uri uri = removedItem.getData().getUri();
++            if (mUriMap.get(uri) == removedItem) mUriMap.remove(uri);
+             return removedItem;
+         } catch (IndexOutOfBoundsException ex) {
+             Log.w(TAG, "Could not remove item. Not found: " + index, ex);
+@@ -82,7 +83,9 @@ public class FilmstripItemList {
+     }
+ 
+     public void set(int pos, FilmstripItem data) {
+-        mList.set(pos, data);
++        FilmstripItem previous = mList.set(pos, data);
++        Uri previousUri = previous.getData().getUri();
++        if (mUriMap.get(previousUri) == previous) mUriMap.remove(previousUri);
+         mUriMap.put(data.getData().getUri(), data);
+     }
+ 
+diff --git a/src/com/android/camera/one/v2/OneCameraImpl.java b/src/com/android/camera/one/v2/OneCameraImpl.java
+index d9c6b03..76a6465 100644
+--- a/src/com/android/camera/one/v2/OneCameraImpl.java
++++ b/src/com/android/camera/one/v2/OneCameraImpl.java
+@@ -137,7 +137,7 @@ public class OneCameraImpl extends AbstractOneCamera {
+      * RAW_SENSOR experimentally.
+      */
+     private static final int sCaptureImageFormat = DebugPropertyHelper.isCaptureDngEnabled() ?
+-            ImageFormat.RAW_SENSOR : ImageFormat.JPEG;
++            ImageFormat.RAW_SENSOR : ImageFormat.YUV_420_888;
+ 
+     /** Duration to hold after manual focus tap. */
+     private static final int FOCUS_HOLD_MILLIS = Settings3A.getFocusHoldMillis();
+@@ -165,7 +165,7 @@ public class OneCameraImpl extends AbstractOneCamera {
+     private final File mRawDirectory;
+ 
+     /** Current CONTROL_AF_MODE request to Camera2 API. */
+-    private int mControlAFMode = CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE;
++    private int mControlAFMode = CameraMetadata.CONTROL_AF_MODE_AUTO;
+     /** Last OneCamera.AutoFocusState reported. */
+     private AutoFocusState mLastResultAFState = AutoFocusState.INACTIVE;
+     /** Flag to take a picture when the lens is stopped. */
+@@ -182,7 +182,7 @@ public class OneCameraImpl extends AbstractOneCamera {
+         public void run() {
+             mAFRegions = ZERO_WEIGHT_3A_REGION;
+             mAERegions = ZERO_WEIGHT_3A_REGION;
+-            mControlAFMode = CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE;
++            mControlAFMode = CameraMetadata.CONTROL_AF_MODE_AUTO;
+             repeatingPreview(null);
+         }
+     };
+@@ -212,6 +212,19 @@ public class OneCameraImpl extends AbstractOneCamera {
+                     }
+                 }
+ 
++                @Override
++                public void onCaptureFailed(CameraCaptureSession session, CaptureRequest request,
++                        android.hardware.camera2.CaptureFailure failure) {
++                    if (request.getTag() != RequestTag.CAPTURE) return;
++                    synchronized (mCaptureQueue) {
++                        if (mCaptureQueue.isEmpty()) return;
++                        InFlightCapture capture = mCaptureQueue.removeFirst();
++                        if (capture.image != null) capture.image.close();
++                        capture.parameters.callback.onPictureTakingFailed();
++                    }
++                    restorePreview();
++                }
++
+                 // AF state information is sometimes available 1 frame before
+                 // onCaptureCompleted(), so we take advantage of that.
+                 @Override
+@@ -246,6 +259,7 @@ public class OneCameraImpl extends AbstractOneCamera {
+                         // complete, store the image on disk.
+                         InFlightCapture capture = null;
+                         synchronized (mCaptureQueue) {
++                            if (mCaptureQueue.isEmpty()) return;
+                             if (mCaptureQueue.getFirst().setCaptureResult(result)
+                                     .isCaptureComplete()) {
+                                 capture = mCaptureQueue.removeFirst();
+@@ -276,6 +290,11 @@ public class OneCameraImpl extends AbstractOneCamera {
+     private final float mFullSizeAspectRatio;
+     /** The Camera2 API capture session currently active. */
+     private CameraCaptureSession mCaptureSession;
++    private CaptureReadyCallback mPreviewReadyCallback;
++    private boolean mStillSession;
++    private volatile boolean mCaptureBusy;
++    private final com.android.camera.async.Observable<PhotoCaptureParameters.Flash> mFlashSetting;
++    private final com.android.camera.async.Observable<Integer> mExposureSetting;
+     /** The surface onto which to render the preview. */
+     private Surface mPreviewSurface;
+     /**
+@@ -297,8 +316,15 @@ public class OneCameraImpl extends AbstractOneCamera {
+                     // If all the data for that capture is complete, store the
+                     // image data.
+                     InFlightCapture capture = null;
++                    if (mIsClosed) return;
+                     synchronized (mCaptureQueue) {
+-                        if (mCaptureQueue.getFirst().setImage(reader.acquireLatestImage())
++                        Image image = reader.acquireLatestImage();
++                        if (image == null) return;
++                        if (mCaptureQueue.isEmpty()) {
++                            image.close();
++                            return;
++                        }
++                        if (mCaptureQueue.getFirst().setImage(image)
+                                 .isCaptureComplete()) {
+                             capture = mCaptureQueue.removeFirst();
+                         }
+@@ -316,7 +342,12 @@ public class OneCameraImpl extends AbstractOneCamera {
+      * @param characteristics The device's characteristics.
+      * @param pictureSize the size of the final image to be taken.
+      */
+-    OneCameraImpl(CameraDevice device, CameraCharacteristics characteristics, Size pictureSize) {
++    OneCameraImpl(CameraDevice device, CameraCharacteristics characteristics, Size pictureSize,
++            com.android.camera.async.Observable<PhotoCaptureParameters.Flash> flashSetting,
++            com.android.camera.async.Observable<Integer> exposureSetting) {
++        mFlashSetting = flashSetting;
++        mExposureSetting = exposureSetting;
++        mControlAFMode = CameraMetadata.CONTROL_AF_MODE_AUTO;
+         mDevice = device;
+         mCharacteristics = characteristics;
+         mLensRange = LensRangeCalculator.getDiopterToRatioCalculator(characteristics);
+@@ -351,10 +382,11 @@ public class OneCameraImpl extends AbstractOneCamera {
+     @Override
+     public void takePicture(final PhotoCaptureParameters params, final CaptureSession session) {
+         // Do not do anything when a picture is already requested.
+-        if (mTakePictureWhenLensIsStopped) {
++        if (mCaptureBusy || mIsClosed) {
+             return;
+         }
+ 
++        mCaptureBusy = true;
+         // Not ready until the picture comes back.
+         broadcastReadyState(false);
+ 
+@@ -382,7 +414,44 @@ public class OneCameraImpl extends AbstractOneCamera {
+     /**
+      * Take picture immediately. Parameters passed through from takePicture().
+      */
+-    public void takePictureNow(PhotoCaptureParameters params, CaptureSession session) {
++    public void takePictureNow(final PhotoCaptureParameters params, final CaptureSession session) {
++        if (mIsClosed) {
++            return;
++        }
++        if (!mStillSession) {
++            mCameraHandler.post(() -> {
++                if (mIsClosed) return;
++                try {
++                    mCaptureSession.stopRepeating();
++                    mDevice.createCaptureSession(java.util.Collections.singletonList(
++                            mCaptureImageReader.getSurface()),
++                            new CameraCaptureSession.StateCallback() {
++                        @Override
++                        public void onConfigured(CameraCaptureSession captureSession) {
++                            if (mIsClosed) {
++                                captureSession.close();
++                                return;
++                            }
++                            mCaptureSession = captureSession;
++                            mStillSession = true;
++                            // Only one full-resolution request fits comfortably in 1 GB RAM.
++                            takePictureNow(params, session);
++                        }
++
++                        @Override
++                        public void onConfigureFailed(CameraCaptureSession captureSession) {
++                            restorePreview();
++                            params.callback.onPictureTakingFailed();
++                        }
++                    }, mCameraHandler);
++                } catch (CameraAccessException | IllegalStateException e) {
++                    Log.e(TAG, "Could not switch to still capture", e);
++                    restorePreview();
++                    params.callback.onPictureTakingFailed();
++                }
++            });
++            return;
++        }
+         long dt = SystemClock.uptimeMillis() - mTakePictureStartMillis;
+         Log.v(TAG, "Taking shot with extra AF delay of " + dt + " ms.");
+         try {
+@@ -391,6 +460,21 @@ public class OneCameraImpl extends AbstractOneCamera {
+                     .createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+             builder.setTag(RequestTag.CAPTURE);
+             addBaselineCaptureKeysToRequest(builder);
++            builder.set(CaptureRequest.NOISE_REDUCTION_MODE,
++                    CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY);
++            switch (mFlashSetting.get()) {
++                case ON:
++                    builder.set(CaptureRequest.CONTROL_AE_MODE,
++                            CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH);
++                    break;
++                case AUTO:
++                    builder.set(CaptureRequest.CONTROL_AE_MODE,
++                            CameraMetadata.CONTROL_AE_MODE_ON_AUTO_FLASH);
++                    break;
++                default:
++                    builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON);
++                    break;
++            }
+ 
+             // Enable lens-shading correction for even better DNGs.
+             if (sCaptureImageFormat == ImageFormat.RAW_SENSOR) {
+@@ -402,7 +486,6 @@ public class OneCameraImpl extends AbstractOneCamera {
+                         CameraUtil.getJpegRotation(params.orientation, mCharacteristics));
+             }
+ 
+-            builder.addTarget(mPreviewSurface);
+             builder.addTarget(mCaptureImageReader.getSurface());
+             CaptureRequest request = builder.build();
+ 
+@@ -414,21 +497,25 @@ public class OneCameraImpl extends AbstractOneCamera {
+                         "capture.txt"));
+             }
+ 
++            synchronized (mCaptureQueue) {
++                mCaptureQueue.add(new InFlightCapture(params, session));
++            }
+             mCaptureSession.capture(request, mCaptureCallback, mCameraHandler);
+-        } catch (CameraAccessException e) {
++        } catch (CameraAccessException | IllegalStateException e) {
++            synchronized (mCaptureQueue) {
++                if (!mCaptureQueue.isEmpty()) mCaptureQueue.removeLast();
++            }
+             Log.e(TAG, "Could not access camera for still image capture.");
+-            broadcastReadyState(true);
++            restorePreview();
+             params.callback.onPictureTakingFailed();
+             return;
+         }
+-        synchronized (mCaptureQueue) {
+-            mCaptureQueue.add(new InFlightCapture(params, session));
+-        }
+     }
+ 
+     @Override
+     public void startPreview(Surface previewSurface, CaptureReadyCallback listener) {
+         mPreviewSurface = previewSurface;
++        mPreviewReadyCallback = listener;
+         setupAsync(mPreviewSurface, listener);
+     }
+ 
+@@ -442,7 +529,7 @@ public class OneCameraImpl extends AbstractOneCamera {
+             if (mCaptureSession != null) {
+                 mCaptureSession.abortCaptures();
+             }
+-        } catch (CameraAccessException e) {
++        } catch (CameraAccessException | IllegalStateException e) {
+             Log.e(TAG, "Could not abort captures in progress.");
+         }
+         mIsClosed = true;
+@@ -453,6 +540,12 @@ public class OneCameraImpl extends AbstractOneCamera {
+     public Size[] getSupportedPreviewSizes() {
+         StreamConfigurationMap config = mCharacteristics
+                 .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
++        // Use a near-native binned sensor size so the software ISP does not crop the field of view.
++        for (android.util.Size size : config.getOutputSizes(SurfaceTexture.class)) {
++            if (size.getWidth() == 1272 && size.getHeight() == 720) {
++                return new Size[] { new Size(1272, 720) };
++            }
++        }
+         return Size.convert(config.getOutputSizes(SurfaceTexture.class));
+     }
+ 
+@@ -468,9 +561,10 @@ public class OneCameraImpl extends AbstractOneCamera {
+     private void saveJpegPicture(byte[] jpegData, final PhotoCaptureParameters captureParams,
+             CaptureSession session, CaptureResult result) {
+         int heading = captureParams.heading;
+-        int width = 0;
+-        int height = 0;
+-        int rotation = 0;
++        int width = mCaptureImageReader.getWidth();
++        int height = mCaptureImageReader.getHeight();
++        int rotation = CameraUtil.getJpegRotation(captureParams.orientation, mCharacteristics);
++        final long saveStarted = SystemClock.uptimeMillis();
+         ExifInterface exif = null;
+         try {
+             exif = new ExifInterface();
+@@ -481,8 +575,13 @@ public class OneCameraImpl extends AbstractOneCamera {
+             Integer h = exif.getTagIntValue(ExifInterface.TAG_PIXEL_Y_DIMENSION);
+             height = (h == null) ? height : h;
+ 
+-            // Get image rotation from EXIF.
+-            rotation = Exif.getOrientation(exif);
++            if (exif.getTagIntValue(ExifInterface.TAG_ORIENTATION) != null) {
++                rotation = Exif.getOrientation(exif);
++            }
++            exif.setTag(exif.buildTag(ExifInterface.TAG_PIXEL_X_DIMENSION, width));
++            exif.setTag(exif.buildTag(ExifInterface.TAG_PIXEL_Y_DIMENSION, height));
++            exif.setTag(exif.buildTag(ExifInterface.TAG_ORIENTATION,
++                    ExifInterface.getOrientationValueForRotation(rotation)));
+ 
+             // Set GPS heading direction based on sensor, if location is on.
+             if (heading >= 0) {
+@@ -507,6 +606,8 @@ public class OneCameraImpl extends AbstractOneCamera {
+         Futures.addCallback(futureUri, new FutureCallback<Optional<Uri>>() {
+             @Override
+             public void onSuccess(Optional<Uri> uriOptional) {
++                Log.i(TAG, "JPEG save completed in " +
++                        (SystemClock.uptimeMillis() - saveStarted) + " ms");
+                 captureParams.callback.onPictureSaved(uriOptional.orNull());
+             }
+ 
+@@ -542,13 +643,19 @@ public class OneCameraImpl extends AbstractOneCamera {
+      */
+     private void setup(Surface previewSurface, final CaptureReadyCallback listener) {
+         try {
++            if (mIsClosed) return;
+             if (mCaptureSession != null) {
+-                mCaptureSession.abortCaptures();
++                try {
++                    mCaptureSession.stopRepeating();
++                    mCaptureSession.close();
++                } catch (IllegalStateException alreadyClosed) {
++                    // A failed session has already been closed by Camera2.
++                }
+                 mCaptureSession = null;
+             }
+             List<Surface> outputSurfaces = new ArrayList<Surface>(2);
+             outputSurfaces.add(previewSurface);
+-            outputSurfaces.add(mCaptureImageReader.getSurface());
++            // Full-resolution output exists only during a still-capture session.
+ 
+             mDevice.createCaptureSession(outputSurfaces, new CameraCaptureSession.StateCallback() {
+ 
+@@ -559,13 +666,16 @@ public class OneCameraImpl extends AbstractOneCamera {
+ 
+                 @Override
+                 public void onConfigured(CameraCaptureSession session) {
++                    if (mIsClosed) { session.close(); return; }
+                     mCaptureSession = session;
++                    mStillSession = false;
+                     mAFRegions = ZERO_WEIGHT_3A_REGION;
+                     mAERegions = ZERO_WEIGHT_3A_REGION;
+-                    mZoomValue = 1f;
+                     mCropRegion = cropRegionForZoom(mZoomValue);
+                     boolean success = repeatingPreview(null);
+                     if (success) {
++                        mCaptureBusy = false;
++                        broadcastReadyState(true);
+                         listener.onReadyForCapture();
+                     } else {
+                         listener.onSetupFailed();
+@@ -595,11 +705,9 @@ public class OneCameraImpl extends AbstractOneCamera {
+         builder.set(CaptureRequest.SCALER_CROP_REGION, mCropRegion);
+         builder.set(CaptureRequest.CONTROL_AF_MODE, mControlAFMode);
+         builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
+-        // Enable face detection
++        builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, mExposureSetting.get());
+         builder.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE,
+-                CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL);
+-        builder.set(CaptureRequest.CONTROL_SCENE_MODE,
+-                CaptureRequest.CONTROL_SCENE_MODE_FACE_PRIORITY);
++                CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF);
+     }
+ 
+     /**
+@@ -759,6 +867,11 @@ public class OneCameraImpl extends AbstractOneCamera {
+      * @param capture the in-flight capture which needs to contain the received
+      * image and capture data
+      */
++    private void restorePreview() {
++        mStillSession = false;
++        if (!mIsClosed) setupAsync(mPreviewSurface, mPreviewReadyCallback);
++    }
++
+     private void onCaptureCompleted(InFlightCapture capture) {
+ 
+         // Experimental support for writing RAW. We do not have a usable JPEG
+@@ -778,11 +891,17 @@ public class OneCameraImpl extends AbstractOneCamera {
+         } else {
+             // Since this is not an HDR+ session, we will just save the
+             // result.
++            try {
++                mCaptureSession.stopRepeating();
++                mCaptureSession.abortCaptures();
++            } catch (CameraAccessException | IllegalStateException e) {
++                Log.w(TAG, "Could not drain full-resolution preview", e);
++            }
+             byte[] imageBytes = acquireJpegBytesAndClose(capture.image);
+             saveJpegPicture(imageBytes, capture.parameters, capture.session,
+                     capture.totalCaptureResult);
+         }
+-        broadcastReadyState(true);
++        restorePreview();
+         capture.parameters.callback.onPictureTaken(capture.session);
+     }
+ 
+@@ -829,13 +948,16 @@ public class OneCameraImpl extends AbstractOneCamera {
+         } else if (image.getFormat() == ImageFormat.YUV_420_888) {
+             buffer = ByteBuffer.allocateDirect(image.getWidth() * image.getHeight() * 3);
+ 
+-            Log.v(TAG, "Compressing JPEG with software encoder.");
++            long encodeStarted = SystemClock.uptimeMillis();
++            Log.i(TAG, "Compressing JPEG with software encoder.");
+             int numBytes = JpegUtilNative.compressJpegFromYUV420Image(
+                     new AndroidImageProxy(image), buffer, JPEG_QUALITY);
+ 
+             if (numBytes < 0) {
+                 throw new RuntimeException("Error compressing jpeg.");
+             }
++            Log.i(TAG, "JPEG encoding completed in " +
++                    (SystemClock.uptimeMillis() - encodeStarted) + " ms, bytes=" + numBytes);
+             buffer.limit(numBytes);
+         } else {
+             throw new RuntimeException("Unsupported image format.");
+diff --git a/src/com/android/camera/one/v2/SimpleOneCameraFactory.java b/src/com/android/camera/one/v2/SimpleOneCameraFactory.java
+index 38bd5ee..122bfed 100644
+--- a/src/com/android/camera/one/v2/SimpleOneCameraFactory.java
++++ b/src/com/android/camera/one/v2/SimpleOneCameraFactory.java
+@@ -108,6 +108,22 @@ public class SimpleOneCameraFactory implements OneCameraFactory {
+             final Observable<Boolean> hdrSceneSetting,
+             final BurstFacade burstFacade,
+             final FatalErrorHandler fatalErrorHandler) {
++        // SoftISP must not process the still-image resolution on every preview frame.
++        if ("osprey".equals(Build.DEVICE) && Build.VERSION.SDK_INT >= 37
++                && device instanceof com.android.camera.one.v2.camera2proxy.AndroidCameraDeviceProxy) {
++            android.hardware.camera2.CameraManager manager =
++                    (android.hardware.camera2.CameraManager) AndroidContext.instance().get()
++                            .getSystemService(android.content.Context.CAMERA_SERVICE);
++            try {
++                return new OneCameraImpl(
++                        ((com.android.camera.one.v2.camera2proxy.AndroidCameraDeviceProxy) device)
++                                .getCameraDevice(),
++                        manager.getCameraCharacteristics(device.getId()), pictureSize,
++                        flashSetting, exposureSetting);
++            } catch (android.hardware.camera2.CameraAccessException e) {
++                throw new IllegalStateException("Cannot read camera characteristics", e);
++            }
++        }
+         final Lifetime lifetime = new Lifetime();
+ 
+         final ImageReaderProxy imageReader = new CloseWhenDoneImageReader(new LoggingImageReader(
+diff --git a/src/com/android/camera/one/v2/camera2proxy/AndroidCameraDeviceProxy.java b/src/com/android/camera/one/v2/camera2proxy/AndroidCameraDeviceProxy.java
+index 4c67a6d..7d67110 100644
+--- a/src/com/android/camera/one/v2/camera2proxy/AndroidCameraDeviceProxy.java
++++ b/src/com/android/camera/one/v2/camera2proxy/AndroidCameraDeviceProxy.java
+@@ -71,6 +71,10 @@ public class AndroidCameraDeviceProxy implements CameraDeviceProxy {
+         mCameraDevice = cameraDevice;
+     }
+ 
++    public CameraDevice getCameraDevice() {
++        return mCameraDevice;
++    }
++
+     @Override
+     public String getId() {
+         return mCameraDevice.getId();
+diff --git a/src/com/android/camera/session/CaptureSessionImpl.java b/src/com/android/camera/session/CaptureSessionImpl.java
+index a97a423..b6de1aa 100644
+--- a/src/com/android/camera/session/CaptureSessionImpl.java
++++ b/src/com/android/camera/session/CaptureSessionImpl.java
+@@ -322,7 +322,7 @@ public class CaptureSessionImpl implements CaptureSession {
+                 mContentUri = mPlaceholderManager.finishPlaceholder(mPlaceHolder, mLocation,
+                         orientation, exif, data, width, height, FilmstripItemData.MIME_TYPE_JPEG);
+                 mSessionNotifier.notifyTaskDone(mUri);
+-                futureResult.set(Optional.fromNullable(mUri));
++                futureResult.set(Optional.fromNullable(mContentUri));
+ 
+                 if (mImageLifecycleListener != null) {
+                     mImageLifecycleListener.onCapturePersisted();

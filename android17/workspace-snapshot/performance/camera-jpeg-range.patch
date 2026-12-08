@@ -1,0 +1,132 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1648,6 +1648,13 @@
+ 			}
+ 		}
+ 
++		/* CPU NV12 conversion uses video-range Rec.601, including JPEG sources. */
++		if (data_->swIsp_ && cfg.pixelFormat == formats::NV12 &&
++		    cfg.colorSpace->range != ColorSpace::Range::Limited) {
++			cfg.colorSpace->range = ColorSpace::Range::Limited;
++			status = Adjusted;
++		}
++
+ 		if (!raw && !pipeConfig_->outputSizes.contains(cfg.size)) {
+ 			Size adjustedSize = pipeConfig_->captureSize;
+ 			/*
+--- a/src/android/jpeg/encoder_libjpeg.cpp
++++ b/src/android/jpeg/encoder_libjpeg.cpp
+@@ -36,6 +36,17 @@
+ 
+ namespace {
+ 
++constexpr uint8_t expandJpegLuma(uint8_t sample)
++{
++	return std::clamp(((int(sample) - 16) * 298 + 128) >> 8, 0, 255);
++}
++
++constexpr uint8_t expandJpegChroma(uint8_t sample)
++{
++	return std::clamp((int(sample) * 292 - 4480) >> 8, 0, 255);
++}
++
++
+ struct JPEGPixelFormatInfo {
+ 	J_COLOR_SPACE colorSpace;
+ 	const PixelFormatInfo &pixelFormatInfo;
+@@ -104,6 +115,7 @@
+ 	pixelFormatInfo_ = &info.pixelFormatInfo;
+ 
+ 	nv_ = pixelFormatInfo_->numPlanes() == 2;
++	limitedRange_ = nv_ && cfg.colorSpace && cfg.colorSpace->range == ColorSpace::Range::Limited;
+ 	nvSwap_ = info.nvSwap;
+ 	raw420_ = cfg.pixelFormat == formats::NV12 || cfg.pixelFormat == formats::NV21;
+ 	compress_.raw_data_in = raw420_;
+@@ -186,6 +198,13 @@
+ 			dst += 3;
+ 		}
+ 
++		if (limitedRange_) {
++			for (unsigned int x = 0; x < compress_.image_width; ++x) {
++				tmprowbuf[x * 3] = expandJpegLuma(tmprowbuf[x * 3]);
++				tmprowbuf[x * 3 + 1] = expandJpegChroma(tmprowbuf[x * 3 + 1]);
++				tmprowbuf[x * 3 + 2] = expandJpegChroma(tmprowbuf[x * 3 + 2]);
++			}
++		}
+ 		jpeg_write_scanlines(&compress_, row_pointer, 1);
+ 	}
+ }
+@@ -216,7 +235,12 @@
+ 		const unsigned int first = compress_.next_scanline;
+ 		for (unsigned int row = 0; row < 16; ++row) {
+ 			const unsigned int inputRow = std::min(first + row, height - 1);
+-			memcpy(yRows[row], planes[0].data() + inputRow * strides_[0], width);
++			const uint8_t *source = planes[0].data() + inputRow * strides_[0];
++			if (limitedRange_)
++				for (unsigned int x = 0; x < width; ++x)
++					yRows[row][x] = expandJpegLuma(source[x]);
++			else
++				memcpy(yRows[row], source, width);
+ 			std::fill(yRows[row] + width, yRows[row] + yWidth, yRows[row][width - 1]);
+ 		}
+ 		const unsigned int count = std::min(8U, ch - first / 2);
+@@ -224,6 +248,12 @@
+ 				    nvSwap_ ? crBlock.data() : cbBlock.data(), cWidth,
+ 				    nvSwap_ ? cbBlock.data() : crBlock.data(), cWidth, cw, count);
+ 		for (unsigned int row = 0; row < count; ++row) {
++			if (limitedRange_) {
++				for (unsigned int x = 0; x < cw; ++x) {
++					cbRows[row][x] = expandJpegChroma(cbRows[row][x]);
++					crRows[row][x] = expandJpegChroma(crRows[row][x]);
++				}
++			}
+ 			std::fill(cbRows[row] + cw, cbRows[row] + cWidth, cbRows[row][cw - 1]);
+ 			std::fill(crRows[row] + cw, crRows[row] + cWidth, crRows[row][cw - 1]);
+ 		}
+--- a/src/android/jpeg/encoder_libjpeg.h
++++ b/src/android/jpeg/encoder_libjpeg.h
+@@ -42,6 +42,7 @@
+ 
+ 	unsigned int strides_[2];
+ 	bool raw420_ = false;
++	bool limitedRange_ = false;
+ 	bool nv_;
+ 	bool nvSwap_;
+ };
+--- a/src/android/jpeg/post_processor_jpeg.cpp
++++ b/src/android/jpeg/post_processor_jpeg.cpp
+@@ -48,6 +48,7 @@
+ 	}
+ 
+ 	streamSize_ = outCfg.size;
++	sourceColorSpace_ = inCfg.colorSpace;
+ 
+ 	thumbnailer_.configure(inCfg.size, inCfg.pixelFormat, inCfg.stride);
+ 
+@@ -74,6 +75,7 @@
+ 	thCfg.size = targetSize;
+ 	thCfg.pixelFormat = thumbnailer_.pixelFormat();
+ 	thCfg.stride = targetSize.width;
++	thCfg.colorSpace = sourceColorSpace_;
+ 	int ret = thumbnailEncoder_.configure(thCfg);
+ 
+ 	if (!rawThumbnail.empty() && !ret) {
+--- a/src/android/jpeg/post_processor_jpeg.h
++++ b/src/android/jpeg/post_processor_jpeg.h
+@@ -11,6 +11,8 @@
+ #include "encoder_libjpeg.h"
+ #include "thumbnailer.h"
+ 
++#include <optional>
++#include <libcamera/color_space.h>
+ #include <libcamera/geometry.h>
+ 
+ class CameraDevice;
+@@ -33,6 +35,7 @@
+ 	CameraDevice *const cameraDevice_;
+ 	std::unique_ptr<Encoder> encoder_;
+ 	libcamera::Size streamSize_;
++	std::optional<libcamera::ColorSpace> sourceColorSpace_;
+ 	EncoderLibJpeg thumbnailEncoder_;
+ 	Thumbnailer thumbnailer_;
+ };

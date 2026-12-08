@@ -1,0 +1,41 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -413,7 +413,7 @@
+     bool focusSettling_ = false;
+     bool focusLocal_ = false;
+     int focusStart_ = 0;
+-    double focusPreviousScore_ = -1;
++    double focusStartScore_ = -1;
+     double focusBrightnessMean_ = 0;
+     unsigned int focusBrightnessSamples_ = 0;
+     uint64_t focusBrightnessDeadline_ = 0;
+@@ -1236,7 +1236,7 @@
+             focusLocal_ = focusState_ == controls::AfStateFocused &&
+                           focusBestScore_ > 0 && focusWindow_ == focusScanWindow_;
+             if (!preserveWindow) focusScanWindow_ = focusWindow_;
+-            focusPreviousScore_ = focusBestScore_;
++            focusStartScore_ = -1;
+             focusStart_ = focusLocal_ ? std::max(0, focusBestPosition_ - 48) : 0;
+             focusEnd_ = focusLocal_ ? std::min(511, focusBestPosition_ + 48) : 511;
+             focusStep_ = focusLocal_ ? 16 : 64;
+@@ -1438,14 +1438,18 @@
+         focusBestScore_ = score;
+         focusBestPosition_ = focusScanPosition_;
+     }
++    if (focusScanPosition_ == focusStart_)
++        focusStartScore_ = score;
+     CameraLens *lens = sensor_->focusLens();
+     const int previousPosition = focusScanPosition_;
+     if (focusScanPosition_ >= focusEnd_) {
+-        // shortcut: a local scan can miss a distant peak; continuous AF needs scene-change detection.
++        // Compare this scan's peak with its own edges, not contrast from a different scene.
++        // shortcut: 5% prominence; recalibrate against moving low-texture scenes.
+         if (focusLocal_ &&
+             ((focusBestPosition_ == focusStart_ && focusStart_ > 0) ||
+              (focusBestPosition_ == focusEnd_ && focusEnd_ < 511) ||
+-             focusBestScore_ < focusPreviousScore_ * 0.8)) {
++             focusBestScore_ <= std::max(focusStart_ > 0 ? focusStartScore_ : 0.0,
++                                        focusEnd_ < 511 ? score : 0.0) * 1.05)) {
+             focusLocal_ = false;
+             focusStart_ = 0;
+             focusScanPosition_ = 0;

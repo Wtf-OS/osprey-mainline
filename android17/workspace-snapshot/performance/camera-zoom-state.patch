@@ -1,0 +1,54 @@
+diff --git a/src/com/android/camera/CaptureModule.java b/src/com/android/camera/CaptureModule.java
+index 32417f6..2f93779 100644
+--- a/src/com/android/camera/CaptureModule.java
++++ b/src/com/android/camera/CaptureModule.java
+@@ -1539,7 +1539,7 @@ public class CaptureModule extends CameraModule implements
+                                                   CaptureModule.this);
+                                             // Enable zooming after preview
+                                             // has started.
+-                                            mUI.initializeZoom(mCamera.getMaxZoom());
++                                            mUI.initializeZoom(mCamera.getMaxZoom(), mZoomValue);
+                                             mCamera.setFocusStateListener(CaptureModule.this);
+                                         }
+                                     });
+diff --git a/src/com/android/camera/CaptureModuleUI.java b/src/com/android/camera/CaptureModuleUI.java
+index c9a1c6e..25b9a09 100644
+--- a/src/com/android/camera/CaptureModuleUI.java
++++ b/src/com/android/camera/CaptureModuleUI.java
+@@ -178,9 +178,9 @@ public class CaptureModuleUI implements PreviewStatusListener.PreviewAreaChanged
+      *
+      * @param maxZoom maximum zoom value.
+      */
+-    public void initializeZoom(float maxZoom) {
++    public void initializeZoom(float maxZoom, float zoom) {
+         mMaxZoom = maxZoom;
+-        mPreviewOverlay.setupZoom(mMaxZoom, 0, mZoomChangedListener);
++        mPreviewOverlay.setupZoom(mMaxZoom, zoom, mZoomChangedListener);
+     }
+ 
+     @Override
+diff --git a/src/com/android/camera/captureintent/CaptureIntentModuleUI.java b/src/com/android/camera/captureintent/CaptureIntentModuleUI.java
+index 7402181..765db0f 100644
+--- a/src/com/android/camera/captureintent/CaptureIntentModuleUI.java
++++ b/src/com/android/camera/captureintent/CaptureIntentModuleUI.java
+@@ -191,7 +191,7 @@ public class CaptureIntentModuleUI {
+      */
+     public void initializeZoom(float maxZoom) {
+         MainThread.checkMainThread();
+-        mPreviewOverlay.setupZoom(maxZoom, 0, mZoomChancedListener);
++        mPreviewOverlay.setupZoom(maxZoom, 1f, mZoomChancedListener);
+     }
+ 
+     public FocusRing getFocusRing() {
+diff --git a/src/com/android/camera/ui/PreviewOverlay.java b/src/com/android/camera/ui/PreviewOverlay.java
+index 80286a3..48d16e2 100644
+--- a/src/com/android/camera/ui/PreviewOverlay.java
++++ b/src/com/android/camera/ui/PreviewOverlay.java
+@@ -406,6 +406,7 @@ public class PreviewOverlay extends View
+         public void onScaleEnd(ScaleGestureDetector detector) {
+             mZoomProcessor.hideZoomUI();
+             if (mZoomListener != null) {
++                mZoomListener.onZoomValueChanged(mCurrentRatio);
+                 mZoomListener.onZoomEnd();
+             }
+             invalidate();

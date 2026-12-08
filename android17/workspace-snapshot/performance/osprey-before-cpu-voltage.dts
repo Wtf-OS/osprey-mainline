@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "msm8916-motorola-osprey-camera-probe.dts"
+/ { model = "Motorola Moto G 2015 Android mainline"; };
+&mpss { status = "okay"; };

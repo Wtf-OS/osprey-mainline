@@ -1,0 +1,38 @@
+From 87246eae1a618eb4e707c30e2dad5bb3eb4c8acb Mon Sep 17 00:00:00 2001
+From: MrBoombastic <contact@amroz.xyz>
+Date: Fri, 9 Oct 2026 13:35:56 +0200
+Subject: [PATCH] fix(mainline): honor composition pixel format
+
+Change-Id: Ie3cddc5a0c426f46b70522e6f0952134d50a55d2
+---
+ .../surfaceflinger/CompositionEngine/src/RenderSurface.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp b/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp
+index d6028bf..f97a424 100644
+--- a/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp
++++ b/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp
+@@ -16,6 +16,7 @@
+ 
+ #define ATRACE_TAG ATRACE_TAG_GRAPHICS
+ 
++#include <SurfaceFlingerProperties.sysprop.h>
+ #include <android-base/stringprintf.h>
+ #include <android/native_window.h>
+ #include <common/trace.h>
+@@ -83,8 +84,10 @@ void RenderSurface::initialize() {
+ 
+     int status = native_window_api_connect(window, NATIVE_WINDOW_API_EGL);
+     ALOGE_IF(status != NO_ERROR, "Unable to connect BQ producer: %d", status);
+-    status = native_window_set_buffers_format(window, HAL_PIXEL_FORMAT_RGBA_8888);
+-    ALOGE_IF(status != NO_ERROR, "Unable to set BQ format to RGBA888: %d", status);
++    const auto pixelFormat = android::sysprop::SurfaceFlingerProperties::
++            default_composition_pixel_format().value_or(HAL_PIXEL_FORMAT_RGBA_8888);
++    status = native_window_set_buffers_format(window, pixelFormat);
++    ALOGE_IF(status != NO_ERROR, "Unable to set BQ format to %d: %d", pixelFormat, status);
+     status = native_window_set_usage(window, DEFAULT_USAGE);
+     ALOGE_IF(status != NO_ERROR, "Unable to set BQ usage bits for GPU rendering: %d", status);
+ }
+-- 
+2.47.3
+

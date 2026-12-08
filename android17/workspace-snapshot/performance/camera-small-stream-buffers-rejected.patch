@@ -1,0 +1,13 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1868,7 +1868,9 @@
+ 
+ 		const unsigned int bufferCount = cfg.bufferCount;
+ 		if (!bufferCount)
+-			cfg.bufferCount = kNumBuffersDefault;
++			/* Small converted streams need enough requests to cover ISP and codec latency. */
++			cfg.bufferCount = data_->swIsp_ && cfg.pixelFormat == formats::NV12 &&
++					  cfg.size.width * cfg.size.height <= 2000000 ? 4 : kNumBuffersDefault;
+ 		else if (bufferCount > kNumBuffersMax)
+ 			cfg.bufferCount = kNumBuffersMax;
+ 

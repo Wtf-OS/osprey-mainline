@@ -1,0 +1,30 @@
+From 21b7685a27a54050263c66cf67bbe240e3eae1f5 Mon Sep 17 00:00:00 2001
+From: MrBoombastic <contact@amroz.xyz>
+Date: Sat, 10 Oct 2026 23:49:52 +0200
+Subject: [PATCH] fix(composer): unlock before destroying resources
+
+Change-Id: Ib0f67183a2a6a1ff182d13b8013a3a83a4066e91
+---
+ hwc3/ComposerClient.cpp | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/hwc3/ComposerClient.cpp b/hwc3/ComposerClient.cpp
+index eeb4573..eb53f77 100644
+--- a/hwc3/ComposerClient.cpp
++++ b/hwc3/ComposerClient.cpp
+@@ -505,8 +505,10 @@ ComposerClient::~ComposerClient() {
+   DEBUG_FUNC();
+   stats_poller_.reset();
+   if (hwc_) {
+-    const std::unique_lock lock(hwc_->GetResMan().GetMainLock());
+-    hwc_->DeinitDisplays();
++    {
++      const std::unique_lock lock(hwc_->GetResMan().GetMainLock());
++      hwc_->DeinitDisplays();
++    }
+     hwc_.reset();
+   }
+   LOG(DEBUG) << "removed composer client";
+-- 
+2.47.3
+

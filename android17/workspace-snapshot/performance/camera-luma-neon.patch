@@ -1,0 +1,51 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -12,6 +12,9 @@
+ #include "debayer_cpu.h"
+ 
+ #include <algorithm>
++#if defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
+ #include <stdlib.h>
+ #include <sys/ioctl.h>
+ #include <utility>
+@@ -37,6 +40,24 @@
+ #include "libcamera/internal/mapped_framebuffer.h"
+ 
+ namespace libcamera {
++
++static void smoothLumaRow(uint8_t *original, const uint8_t *smooth, size_t width)
++{
++	size_t col = 0;
++#if defined(__ARM_NEON)
++	for (; col + 16 <= width; col += 16) {
++		const uint8x16_t source = vld1q_u8(original + col);
++		const uint8x16_t filtered = vld1q_u8(smooth + col);
++		const uint8x16_t mask = vcleq_u8(vabdq_u8(source, filtered), vdupq_n_u8(8));
++		vst1q_u8(original + col, vbslq_u8(mask, filtered, source));
++	}
++#endif
++	for (; col < width; ++col)
++		if (std::abs(int(original[col]) - smooth[col]) <= 8)
++			original[col] = smooth[col];
++}
++
++
+ 
+ /**
+  * \brief Class representing one CPU debayering thread
+@@ -1200,11 +1221,8 @@
+ 					} else {
+ 						// Smooth small fluctuations, preserve stronger text/edge contrast.
+ 						for (int row = 0; row < height; ++row) {
+-							for (int col = 0; col < width; ++col) {
+-								const unsigned int i = row * nv12Stride_ + col;
+-								if (std::abs(int(original[i]) - smooth[i]) <= 8)
+-									original[i] = smooth[i];
+-							}
++							smoothLumaRow(original + row * nv12Stride_,
++								      smooth + row * nv12Stride_, width);
+ 						}
+ 					}
+ 				}

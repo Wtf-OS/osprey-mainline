@@ -1,0 +1,48 @@
+from pathlib import Path
+import hashlib
+import json
+import re
+import shlex
+import subprocess
+
+perf = Path(__file__).resolve().parent
+adb = r'C:\Users\mrtol\AppData\Local\Android\Sdk\platform-tools\adb.exe'
+args = [adb, '-s', 'ZY2223C9DZ']
+def shell(command):
+    return subprocess.check_output(args + ['shell', command], text=True, stderr=subprocess.STDOUT, timeout=30)
+
+paths = [photo['path'] for group in json.loads((perf / 'camera-luma-row-stream-series.json').read_text()) for photo in group['photos']]
+paths += [row['photo']['path'] for row in json.loads((perf / 'camera-close-memory-series.json').read_text())]
+video = json.loads((perf / 'camera-luma-row-stream-video-zoom-snapshot.json').read_text())
+paths += [video['movie'], video['photo']]
+assert len(paths) == len(set(paths)) == 19
+records = []
+for path in paths:
+    assert re.fullmatch(r'/sdcard/(Pictures/IMG_20261019_\d{6}\.jpg|Movies/VID_20261019_\d{6}\.mp4)', path)
+    target = perf / ('luma-probe-archive-' + Path(path).name)
+    subprocess.run(args + ['pull', path, str(target)], check=True, timeout=30, stdout=subprocess.DEVNULL)
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    assert shell('sha256sum ' + shlex.quote(path)).split()[0] == digest
+    canonical = path.replace('/sdcard/', '/storage/emulated/0/')
+    uri = 'content://media/external/' + ('video' if path.endswith('.mp4') else 'images') + '/media'
+    selection = "_data='" + canonical + "'"
+    rows = shell('content query --uri ' + uri + ' --projection _id:_data --where ' + shlex.quote(selection))
+    found = re.findall(r'Row: \d+ _id=(\d+), _data=(.+)', rows)
+    assert len(found) == 1 and found[0][1].strip() == canonical, rows
+    records.append({'device_path': path, 'canonical': canonical, 'archive': str(target),
+                    'sha256': digest, 'uri': uri, 'id': int(found[0][0]), 'bytes': target.stat().st_size})
+
+(perf / 'camera-luma-probes-media-archive.json').write_text(json.dumps(records, indent=2) + '\n')
+for record in records:
+    assert shell('sha256sum ' + shlex.quote(record['device_path'])).split()[0] == record['sha256']
+    selection = "_id=" + str(record['id']) + " AND _data='" + record['canonical'] + "'"
+    command = ' --uri ' + record['uri'] + ' --where ' + shlex.quote(selection)
+    output = shell('content delete' + command)
+    assert 'Error' not in output and 'Exception' not in output, output
+    assert 'Row:' not in shell('content query' + command)
+    assert shell('test ! -e ' + shlex.quote(record['device_path']) + ' && echo absent').strip() == 'absent'
+    record['deleted'] = True
+    (perf / 'camera-luma-probes-media-cleanup.json').write_text(json.dumps(records, indent=2) + '\n')
+print('Archived and verified deletion of', len(records), 'own probe files;', sum(r['bytes'] for r in records), 'bytes')
+print(shell('df -h /data'))
+

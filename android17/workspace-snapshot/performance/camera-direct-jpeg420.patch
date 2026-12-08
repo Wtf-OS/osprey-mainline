@@ -1,0 +1,160 @@
+diff --git a/src/android/jpeg/encoder_libjpeg.cpp b/src/android/jpeg/encoder_libjpeg.cpp
+index e988bcd..9811adb 100644
+--- a/src/android/jpeg/encoder_libjpeg.cpp
++++ b/src/android/jpeg/encoder_libjpeg.cpp
+@@ -8,6 +8,10 @@
+ #include "encoder_libjpeg.h"
+ 
+ #include <fcntl.h>
++#include <algorithm>
++#include <array>
++#include <chrono>
++#include <libyuv/planar_functions.h>
+ #include <iomanip>
+ #include <iostream>
+ #include <sstream>
+@@ -101,6 +105,13 @@ int EncoderLibJpeg::configure(const StreamConfiguration &cfg)
+ 
+ 	nv_ = pixelFormatInfo_->numPlanes() == 2;
+ 	nvSwap_ = info.nvSwap;
++	raw420_ = cfg.pixelFormat == formats::NV12 || cfg.pixelFormat == formats::NV21;
++	compress_.raw_data_in = raw420_;
++	strides_[0] = cfg.stride;
++	const unsigned int packedStride = pixelFormatInfo_->stride(cfg.size.width, 0);
++	if (!packedStride || cfg.stride < packedStride)
++		return -EINVAL;
++	strides_[1] = nv_ ? cfg.stride * pixelFormatInfo_->stride(cfg.size.width, 1) / packedStride : 0;
+ 
+ 	return 0;
+ }
+@@ -108,8 +119,7 @@ int EncoderLibJpeg::configure(const StreamConfiguration &cfg)
+ void EncoderLibJpeg::compressRGB(const std::vector<std::span<uint8_t>> &planes)
+ {
+ 	unsigned char *src = const_cast<unsigned char *>(planes[0].data());
+-	/* \todo Stride information should come from buffer configuration. */
+-	unsigned int stride = pixelFormatInfo_->stride(compress_.image_width, 0);
++	unsigned int stride = strides_[0];
+ 
+ 	JSAMPROW row_pointer[1];
+ 
+@@ -135,10 +145,10 @@ void EncoderLibJpeg::compressNV(const std::vector<std::span<uint8_t>> &planes)
+ 	 * Possible hints at:
+ 	 * https://sourceforge.net/p/libjpeg/mailman/message/30815123/
+ 	 */
+-	unsigned int y_stride = pixelFormatInfo_->stride(compress_.image_width, 0);
+-	unsigned int c_stride = pixelFormatInfo_->stride(compress_.image_width, 1);
++	unsigned int y_stride = strides_[0];
++	unsigned int c_stride = strides_[1];
+ 
+-	unsigned int horzSubSample = 2 * compress_.image_width / c_stride;
++	unsigned int horzSubSample = 2 * compress_.image_width / pixelFormatInfo_->stride(compress_.image_width, 1);
+ 	unsigned int vertSubSample = pixelFormatInfo_->planes[1].verticalSubSampling;
+ 
+ 	unsigned int c_inc = horzSubSample == 1 ? 2 : 0;
+@@ -180,6 +190,53 @@ void EncoderLibJpeg::compressNV(const std::vector<std::span<uint8_t>> &planes)
+ 	}
+ }
+ 
++
++int EncoderLibJpeg::compressNVRaw(const std::vector<std::span<uint8_t>> &planes)
++{
++	const unsigned int width = compress_.image_width, height = compress_.image_height;
++	const unsigned int cw = (width + 1) / 2, ch = (height + 1) / 2;
++	if (!width || !height || planes.size() != 2 ||
++	    strides_[0] < width || strides_[1] < cw * 2 ||
++	    planes[0].size() < size_t(height - 1) * strides_[0] + width ||
++	    planes[1].size() < size_t(ch - 1) * strides_[1] + cw * 2)
++		return -EINVAL;
++
++	const unsigned int yWidth = (width + 15) & ~15U, cWidth = yWidth / 2;
++	std::vector<uint8_t> yBlock(yWidth * 16), cbBlock(cWidth * 8), crBlock(cWidth * 8);
++	std::array<JSAMPROW, 16> yRows;
++	std::array<JSAMPROW, 8> cbRows, crRows;
++	for (unsigned int row = 0; row < 16; ++row)
++		yRows[row] = yBlock.data() + row * yWidth;
++	for (unsigned int row = 0; row < 8; ++row) {
++		cbRows[row] = cbBlock.data() + row * cWidth;
++		crRows[row] = crBlock.data() + row * cWidth;
++	}
++	JSAMPARRAY rows[] = { yRows.data(), cbRows.data(), crRows.data() };
++	while (compress_.next_scanline < height) {
++		const unsigned int first = compress_.next_scanline;
++		for (unsigned int row = 0; row < 16; ++row) {
++			const unsigned int inputRow = std::min(first + row, height - 1);
++			memcpy(yRows[row], planes[0].data() + inputRow * strides_[0], width);
++			std::fill(yRows[row] + width, yRows[row] + yWidth, yRows[row][width - 1]);
++		}
++		const unsigned int count = std::min(8U, ch - first / 2);
++		libyuv::SplitUVPlane(planes[1].data() + (first / 2) * strides_[1], strides_[1],
++				    nvSwap_ ? crBlock.data() : cbBlock.data(), cWidth,
++				    nvSwap_ ? cbBlock.data() : crBlock.data(), cWidth, cw, count);
++		for (unsigned int row = 0; row < count; ++row) {
++			std::fill(cbRows[row] + cw, cbRows[row] + cWidth, cbRows[row][cw - 1]);
++			std::fill(crRows[row] + cw, crRows[row] + cWidth, crRows[row][cw - 1]);
++		}
++		for (unsigned int row = count; row < 8; ++row) {
++			memcpy(cbRows[row], cbRows[count - 1], cWidth);
++			memcpy(crRows[row], crRows[count - 1], cWidth);
++		}
++		if (jpeg_write_raw_data(&compress_, rows, 16) != 16)
++			return -EIO;
++	}
++	return 0;
++}
++
+ int EncoderLibJpeg::encode(Camera3RequestDescriptor::StreamBuffer *buffer,
+ 			   std::span<const uint8_t> exifData,
+ 			   unsigned int quality)
+@@ -200,6 +257,7 @@ int EncoderLibJpeg::encode(const std::vector<std::span<uint8_t>> &src,
+ 			   std::span<uint8_t> dest, std::span<const uint8_t> exifData,
+ 			   unsigned int quality)
+ {
++	const auto started = std::chrono::steady_clock::now();
+ 	unsigned char *destination = dest.data();
+ 	unsigned long size = dest.size();
+ 
+@@ -228,12 +286,22 @@ int EncoderLibJpeg::encode(const std::vector<std::span<uint8_t>> &src,
+ 
+ 	ASSERT(src.size() == pixelFormatInfo_->numPlanes());
+ 
+-	if (nv_)
++	if (raw420_) {
++		int ret = compressNVRaw(src);
++		if (ret < 0) {
++			jpeg_abort_compress(&compress_);
++			return ret;
++		}
++	} else if (nv_)
+ 		compressNV(src);
+ 	else
+ 		compressRGB(src);
+ 
+ 	jpeg_finish_compress(&compress_);
++	LOG(JPEG, Debug) << "JPEG raw420=" << raw420_ << " size="
++		<< compress_.image_width << "x" << compress_.image_height << " encode-us="
++		<< std::chrono::duration_cast<std::chrono::microseconds>(
++			std::chrono::steady_clock::now() - started).count();
+ 
+ 	return size;
+ }
+diff --git a/src/android/jpeg/encoder_libjpeg.h b/src/android/jpeg/encoder_libjpeg.h
+index 8783664..cc1de4e 100644
+--- a/src/android/jpeg/encoder_libjpeg.h
++++ b/src/android/jpeg/encoder_libjpeg.h
+@@ -32,6 +32,7 @@ public:
+ 
+ private:
+ 	void compressRGB(const std::vector<std::span<uint8_t>> &planes);
++	int compressNVRaw(const std::vector<std::span<uint8_t>> &planes);
+ 	void compressNV(const std::vector<std::span<uint8_t>> &planes);
+ 
+ 	struct jpeg_compress_struct compress_;
+@@ -39,6 +40,8 @@ private:
+ 
+ 	const libcamera::PixelFormatInfo *pixelFormatInfo_;
+ 
++	unsigned int strides_[2];
++	bool raw420_ = false;
+ 	bool nv_;
+ 	bool nvSwap_;
+ };

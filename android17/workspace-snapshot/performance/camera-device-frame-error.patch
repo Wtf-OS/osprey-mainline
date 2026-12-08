@@ -1,0 +1,18 @@
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -1326,6 +1326,15 @@
+ 	/* Handle post-processing. */
+ 	MutexLocker locker(descriptor->streamsProcessMutex_);
+ 
++	/* A completed request can still contain a failed or cancelled frame. */
++	for (auto &buffer : descriptor->buffers_) {
++		FrameBuffer *frame = request->findBuffer(buffer.stream->stream());
++		if (!frame || frame->metadata().status != FrameMetadata::FrameSuccess) {
++			setBufferStatus(buffer, Camera3RequestDescriptor::Status::Error);
++			descriptor->pendingStreamsToProcess_.erase(buffer.stream);
++		}
++	}
++
+ 	/*
+ 	 * Queue all the post-processing streams request at once. The completion
+ 	 * slot streamProcessingComplete() can only execute when we are out

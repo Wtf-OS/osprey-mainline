@@ -1,0 +1,72 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -387,7 +387,7 @@
+ 	SimpleFrames frameInfo_;
+ 	void addFocusControls();
+ 	void focusControls(const ControlList &controls);
+-	void startFocusScan();
++	void startFocusScan(bool preserveWindow = false);
+ 	bool focusNeedsScan(double score, double mean, uint64_t nowNs);
+ 	Rectangle focusWindow_;
+     Rectangle focusScanWindow_;
+@@ -397,6 +397,8 @@
+ 	int focusMode_ = controls::AfModeAuto;
+ 	int focusPauseState_ = controls::AfPauseStateRunning;
+ 	double focusReferenceScore_ = 0;
++	double focusScanMean_ = 0;
++	unsigned int focusExposureRestarts_ = 0;
+ 	double focusReferenceMean_ = 0;
+ 	double focusMonitorMean_ = 0;
+ 	unsigned int focusSceneSamples_ = 0;
+@@ -1214,15 +1216,26 @@
+     controlInfo_ = ControlInfoMap(std::move(map), controls::controls);
+ }
+ 
+-void SimpleCameraData::startFocusScan()
++void SimpleCameraData::startFocusScan(bool preserveWindow)
+ {
+     timespec monitorNow;
+     clock_gettime(CLOCK_MONOTONIC, &monitorNow);
+     focusMonitorAfter_ = uint64_t(monitorNow.tv_sec) * 1000000000ULL + monitorNow.tv_nsec + 2000000000ULL;
+     focusSceneSamples_ = 0;
++    focusScanMean_ = 0;
++    if (preserveWindow) {
++        if (++focusExposureRestarts_ > 2) {
++            focusScanPosition_ = -1;
++            focusState_ = controls::AfStateFailed;
++            focusSettling_ = false;
++            return;
++        }
++    } else {
++        focusExposureRestarts_ = 0;
++    }
+             focusLocal_ = focusState_ == controls::AfStateFocused &&
+                           focusBestScore_ > 0 && focusWindow_ == focusScanWindow_;
+-            focusScanWindow_ = focusWindow_;
++            if (!preserveWindow) focusScanWindow_ = focusWindow_;
+             focusPreviousScore_ = focusBestScore_;
+             focusStart_ = focusLocal_ ? std::max(0, focusBestPosition_ - 48) : 0;
+             focusEnd_ = focusLocal_ ? std::min(511, focusBestPosition_ + 48) : 511;
+@@ -1395,6 +1408,13 @@
+         }
+         return;
+     }
++    if (!focusScanMean_)
++        focusScanMean_ = mean;
++    if (mean <= 20 || std::abs(mean - focusScanMean_) > focusScanMean_ * 0.2) {
++        LOG(SimplePipeline, Info) << "Osprey AF exposure changed from " << focusScanMean_ << " to " << mean;
++        startFocusScan(true);
++        return;
++    }
+     if (focusSettling_) {
+         focusScanPosition_ = -1;
+         focusState_ = focusBestScore_ > 0 && score >= focusBestScore_ * 0.8 ? controls::AfStateFocused : controls::AfStateFailed;
+@@ -2262,6 +2282,8 @@
+             data->focusStep_ = 64;
+             data->focusEnd_ = 511;
+             data->focusSettling_ = false;
++            data->focusScanMean_ = 0;
++            data->focusExposureRestarts_ = 0;
+             data->focusBrightnessMean_ = 0;
+             data->focusBrightnessSamples_ = 0;
+             data->focusBrightnessDeadline_ = 0;

@@ -1,0 +1,35 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1267,7 +1267,7 @@
+         map.planes()[0].size() < cfg.stride * cfg.size.height)
+         return;
+     const auto y = map.planes()[0];
+-    double gradient = 0, light = 0;
++    double gradient = 0, light = 0, focusSmoothGradient = 0;
+     unsigned int count = 0;
+     unsigned int left = cfg.size.width / 4, top = cfg.size.height / 4;
+     unsigned int right = cfg.size.width * 3 / 4, bottom = cfg.size.height * 3 / 4;
+@@ -1284,6 +1284,11 @@
+             const int dx = int(y[i + 2]) - int(y[i - 2]);
+             const int dy = int(y[i + 2 * cfg.stride]) - int(y[i - 2 * cfg.stride]);
+             gradient += dx * dx + dy * dy;
++            const int sx = int(y[i + 1]) + y[i + 2] + y[i + cfg.stride + 1] + y[i + cfg.stride + 2]
++                         - y[i - 2] - y[i - 1] - y[i + cfg.stride - 2] - y[i + cfg.stride - 1];
++            const int sy = int(y[i + cfg.stride]) + y[i + cfg.stride + 1] + y[i + 2 * cfg.stride] + y[i + 2 * cfg.stride + 1]
++                         - y[i - 2 * cfg.stride] - y[i - 2 * cfg.stride + 1] - y[i - cfg.stride] - y[i - cfg.stride + 1];
++            focusSmoothGradient += sx * sx + sy * sy;
+             light += y[i];
+             ++count;
+         }
+@@ -1298,7 +1303,10 @@
+         return;
+     }
+     LOG(SimplePipeline, Info) << "Osprey focus position " << focusScanPosition_
+-                             << " contrast " << score;
++                             << " contrast " << score
++                             << " smooth-contrast " << focusSmoothGradient * count / (16 * std::max(1.0, light * light))
++                             << " mean-y " << light / std::max(1U, count)
++                             << " gradient " << gradient / std::max(1U, count);
+     if (score > focusBestScore_) {
+         focusBestScore_ = score;
+         focusBestPosition_ = focusScanPosition_;

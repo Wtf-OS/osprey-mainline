@@ -1,0 +1,7 @@
+diff --git a/sepolicy/vendor/seapp_contexts b/sepolicy/vendor/seapp_contexts
+index f0e9bc8..556e19e 100644
+--- a/sepolicy/vendor/seapp_contexts
++++ b/sepolicy/vendor/seapp_contexts
+@@ -1 +1 @@
+-user=system seinfo=platform name=com.sony.timekeep domain=vendor_timekeep_app
++user=_app seinfo=platform name=com.sony.timekeep domain=vendor_timekeep_app type=app_data_file levelFrom=user

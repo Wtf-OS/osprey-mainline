@@ -1,0 +1,18 @@
+{
+  "external_iptables": {
+    "base": "df1a07fd3d0c157a71a4c157cc728062a01032b2",
+    "bytes": 682
+  },
+  "frameworks_ex": {
+    "base": "4080c2d3e5a6387e0d064ce5744d56fc6a7c9bb7",
+    "bytes": 779
+  },
+  "system_sepolicy": {
+    "base": "d61fd80832f558d52de026097d30d695634e8b0f",
+    "bytes": 3765
+  },
+  "kernel_6_6_probe": {
+    "base": "038b2c46ae7ea7a027ef31628fa6b6751c0663b5",
+    "bytes": 1346
+  }
+}

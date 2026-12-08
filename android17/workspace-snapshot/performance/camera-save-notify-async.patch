@@ -1,0 +1,59 @@
+--- a/src/com/android/camera/util/CameraUtil.java
++++ b/src/com/android/camera/util/CameraUtil.java
+@@ -37,6 +37,8 @@
+ import android.hardware.camera2.CameraMetadata;
+ import android.location.Location;
+ import android.net.Uri;
++import android.os.AsyncTask;
++import android.os.Build;
+ import android.os.ParcelFileDescriptor;
+ import android.util.TypedValue;
+ import android.view.OrientationEventListener;
+@@ -61,6 +63,7 @@
+ import java.util.Date;
+ import java.util.List;
+ import java.util.Locale;
++import java.util.concurrent.RejectedExecutionException;
+ 
+ /**
+  * Collection of utility functions used in this package.
+@@ -750,10 +753,35 @@
+         }
+     }
+ 
+-    public static void broadcastNewPicture(Context context, Uri uri) {
+-        context.sendBroadcast(new Intent(ACTION_NEW_PICTURE, uri));
+-        // Keep compatibility
+-        context.sendBroadcast(new Intent("com.android.camera.NEW_PICTURE", uri));
++    public static void broadcastNewPicture(Context context, final Uri uri) {
++        if (context == null || uri == null ||
++                !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
++            return;
++        }
++        Context application = context.getApplicationContext();
++        final Context sender = application != null ? application : context;
++        final Runnable notification = new Runnable() {
++            @Override
++            public void run() {
++                Intent picture = new Intent(ACTION_NEW_PICTURE, uri);
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++                    picture.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
++                }
++                try {
++                    sender.sendBroadcast(picture);
++                    // Retain the legacy camera-app signal for existing receivers.
++                    sender.sendBroadcast(new Intent("com.android.camera.NEW_PICTURE", uri));
++                } catch (SecurityException failure) {
++                    Log.w(TAG, "Could not announce the saved picture", failure);
++                }
++            }
++        };
++        // The file is already closed and published; external notification need not block saving.
++        try {
++            AsyncTask.THREAD_POOL_EXECUTOR.execute(notification);
++        } catch (RejectedExecutionException busy) {
++            notification.run();
++        }
+     }
+ 
+     public static void fadeIn(View view, float startAlpha, float endAlpha, long duration) {

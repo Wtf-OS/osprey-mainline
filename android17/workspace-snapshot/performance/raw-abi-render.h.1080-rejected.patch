@@ -1,0 +1,45 @@
+--- a/src/libcamera/software_isp/raw64/raw-abi-render.h
++++ b/src/libcamera/software_isp/raw64/raw-abi-render.h
+@@ -6,8 +6,8 @@
+ #include <pthread.h>
+ 
+ namespace rawabi {
+-template<class Engine>
+-void render(Engine &engine, const Request &q, const uint8_t *input, uint8_t *output)
++template<class Engine, class Dispatch>
++void renderWith(Engine &engine, const Request &q, const uint8_t *input, uint8_t *output, Dispatch dispatch)
+ {
+     engine.window_.width = q.width;
+     engine.blue_ = q.blue; engine.green_ = q.green; engine.red_ = q.red;
+@@ -48,15 +48,23 @@
+         }
+         return nullptr;
+     };
+-    std::array<pthread_t,3> workers;
+-    std::array<bool,3> started{};
+     for (unsigned i=0; i<4; ++i)
+         jobs[i] = {&engine,&q,input,output,2*(i*(q.height/2)/4),2*((i+1)*(q.height/2)/4)};
+-    for (unsigned i=0; i<3; ++i) {
+-        if (!pthread_create(&workers[i],nullptr,work,&jobs[i])) started[i] = true;
+-        else work(&jobs[i]);
+-    }
+-    work(&jobs[3]);
+-    for (unsigned i=0; i<3; ++i) if (started[i]) pthread_join(workers[i],nullptr);
++    dispatch(work, jobs);
++}
++
++template<class Engine>
++void render(Engine &engine, const Request &q, const uint8_t *input, uint8_t *output)
++{
++    renderWith(engine, q, input, output, [](auto work, auto &jobs) {
++        std::array<pthread_t,3> workers;
++        std::array<bool,3> started{};
++        for (unsigned i=0; i<3; ++i) {
++            if (!pthread_create(&workers[i],nullptr,work,&jobs[i])) started[i] = true;
++            else work(&jobs[i]);
++        }
++        work(&jobs[3]);
++        for (unsigned i=0; i<3; ++i) if (started[i]) pthread_join(workers[i],nullptr);
++    });
+ }
+ }

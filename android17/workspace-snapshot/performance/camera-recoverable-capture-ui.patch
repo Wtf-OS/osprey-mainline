@@ -1,0 +1,25 @@
+--- a/packages/apps/Camera2/src/com/android/camera/CaptureModule.java
++++ b/packages/apps/Camera2/src/com/android/camera/CaptureModule.java
+@@ -33,6 +33,7 @@
+ import android.view.MotionEvent;
+ import android.view.Surface;
+ import android.view.View;
++import android.widget.Toast;
+ 
+ import com.android.camera.app.AppController;
+ import com.android.camera.app.CameraAppUI;
+@@ -1074,7 +1075,13 @@
+ 
+     @Override
+     public void onPictureTakingFailed() {
+-        mAppController.getFatalErrorHandler().onMediaStorageFailure();
++        Log.w(TAG, "Photo capture failed");
++        mMainThread.execute(() -> {
++            // Complete the progress overlay so it disappears after the error.
++            mUI.setPictureTakingProgress(100);
++            mAppController.getCameraAppUI().enableModeOptions();
++            Toast.makeText(mContext, R.string.error_media_storage_failure, Toast.LENGTH_SHORT).show();
++        });
+     }
+ 
+     /**

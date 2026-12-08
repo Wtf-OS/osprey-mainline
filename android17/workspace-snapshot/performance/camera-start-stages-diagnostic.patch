@@ -1,0 +1,72 @@
+--- a/simple.cpp
++++ b/simple.cpp
+@@ -2167,6 +2167,8 @@
+ 
+ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlList *controls)
+ {
++    auto tick = [] { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return uint64_t(t.tv_sec) * 1000000ULL + t.tv_nsec / 1000; };
++    const auto begin = tick();
+ 	SimpleCameraData *data = cameraData(camera);
+     data->flashSequence_ = UINT32_MAX;
+     data->flashStart_ = 0;
+@@ -2184,6 +2186,7 @@
+ 		return -EBUSY;
+ 	}
+ 
++    const auto prepared = tick();
+ 	if (data->useConversion_ && !data->rawStream_) {
+ 		/*
+ 		 * When using the converter allocate a fixed number of internal
+@@ -2225,6 +2228,7 @@
+ 		return ret;
+ 	}
+ 
++    const auto allocated = tick();
+ 	video->bufferReady.connect(data, &SimpleCameraData::imageBufferReady);
+ 
+ 	data->delayedCtrls_->reset();
+@@ -2244,6 +2248,7 @@
+ 	data->focusCaptureValidAfter_ = 0;
+ 	data->stopping_ = false;
+ 
++    const auto beforeStream = tick();
+ 	ret = video->streamOn();
+ 	if (ret < 0) {
+ 		stop(camera);
+@@ -2251,6 +2256,8 @@
+ 	}
+ 
+ 
++    const auto streamed = tick();
++    auto ispStarted = streamed;
+ 	if (data->useConversion_) {
+ 		if (data->converter_)
+ 			ret = data->converter_->start();
+@@ -2264,6 +2271,7 @@
+ 			return ret;
+ 		}
+ 
++        ispStarted = tick();
+ 		/* Queue all internal buffers for capture. */
+ 		if (!data->rawStream_)
+ 			for (std::unique_ptr<FrameBuffer> &buffer : data->conversionBuffers_)
+@@ -2271,6 +2279,7 @@
+ 	}
+ 
+ 
++    const auto queued = tick();
+ 	const bool restoreFocus = data->focusState_ == controls::AfStateFocused;
+ 	data->focusWindow_ = {};
+ 	if (!restoreFocus) {
+@@ -2318,6 +2327,11 @@
+         }
+     }
+ 
++    LOG(SimplePipeline, Info) << "OspreyStartStages sensor=" << data->sensor_->model()
++        << " prepare_us=" << prepared - begin << " allocate_us=" << allocated - prepared
++        << " controls_us=" << beforeStream - allocated << " stream_us=" << streamed - beforeStream
++        << " isp_us=" << ispStarted - streamed << " queue_us=" << queued - ispStarted
++        << " lens_us=" << tick() - queued << " total_us=" << tick() - begin;
+ 	return 0;
+ }
+ 

@@ -1,0 +1,25 @@
+--- a/OneCameraImpl.java
++++ b/OneCameraImpl.java
+@@ -1049,6 +1049,7 @@
+      * @return A valid JPEG image.
+      */
+     private static byte[] acquireJpegBytesAndClose(Image image) {
++        long transferStart=SystemClock.uptimeMillis();
+         ByteBuffer buffer;
+         if (image.getFormat() == ImageFormat.JPEG) {
+             Image.Plane plane0 = image.getPlanes()[0];
+@@ -1071,10 +1072,14 @@
+             throw new RuntimeException("Unsupported image format.");
+         }
+ 
++        long mapped=SystemClock.uptimeMillis();
+         byte[] imageBytes = new byte[buffer.remaining()];
++        long allocated=SystemClock.uptimeMillis();
+         buffer.get(imageBytes);
++        long copied=SystemClock.uptimeMillis();
+         buffer.rewind();
+         image.close();
++        Log.i(TAG,"JPEG transfer map-ms="+(mapped-transferStart)+" alloc-ms="+(allocated-mapped)+" copy-ms="+(copied-allocated)+" close-ms="+(SystemClock.uptimeMillis()-copied)+" bytes="+imageBytes.length);
+         return imageBytes;
+     }
+ 

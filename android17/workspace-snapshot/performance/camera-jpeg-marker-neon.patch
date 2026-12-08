@@ -1,0 +1,19 @@
+--- a/src/android/jpeg/encoder_libjpeg.cpp
++++ b/src/android/jpeg/encoder_libjpeg.cpp
+@@ -120,6 +120,16 @@
+                 return -EINVAL;
+             const size_t begin = p + length;
+             for (size_t i = begin; i < bytes.size() - 2; ++i) {
++#ifdef __ARM_NEON
++                if (bytes.size() - 2 - i >= 16) {
++                    const uint64x2_t markers = vreinterpretq_u64_u8(
++                        vceqq_u8(vld1q_u8(bytes.data() + i), vdupq_n_u8(0xff)));
++                    if (!(vgetq_lane_u64(markers, 0) | vgetq_lane_u64(markers, 1))) {
++                        i += 15;
++                        continue;
++                    }
++                }
++#endif
+                 if (bytes[i] == 0xff) {
+                     if (i + 1 >= bytes.size() - 2 || bytes[i + 1] != 0)
+                         return -EINVAL;

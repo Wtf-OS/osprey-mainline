@@ -1,0 +1,16 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -2450,7 +2450,12 @@
+ 	 * Remove duplicates, in case multiple sensors are connected to the
+ 	 * same ISP.
+ 	 */
+-	std::sort(sensors.begin(), sensors.end());
++	/* Pointer order changes between provider starts and must not assign camera IDs. */
++	std::sort(sensors.begin(), sensors.end(), [](const MediaEntity *a, const MediaEntity *b) {
++		if (a->name() != b->name())
++			return a->name() < b->name();
++		return a->id() < b->id();
++	});
+ 	auto last = std::unique(sensors.begin(), sensors.end());
+ 	sensors.erase(last, sensors.end());
+ 

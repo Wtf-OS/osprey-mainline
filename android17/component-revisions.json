@@ -11,7 +11,7 @@
     "path": "/home/debian/osprey-port/lineage/device/motorola/msm8916-common",
     "project": "device/motorola/msm8916-common",
     "repository": "Wtf-OS/android_device_motorola_msm8916-common",
-    "commit": "474b6df81f72696fef9a7527afd39715b77a8040",
+    "commit": "221ca23164db7f33d8ace1b0623d8dc239e3c98e",
     "verified": true,
     "branch": "lineage-24.0-mainline"
   },
@@ -35,7 +35,7 @@
     "path": "/home/debian/osprey-port/lineage/external/minigbm",
     "project": "external/minigbm",
     "repository": "Wtf-OS/android_external_minigbm",
-    "commit": "6db4b2f1ab976514360f402c458f166c024c93c1",
+    "commit": "9993a29a284ebb5320df5e58765db57d57417ab1",
     "verified": true,
     "branch": "lineage-24.0-mainline"
   },
@@ -107,7 +107,7 @@
     "path": "/home/debian/osprey-port/linux-mainline-osprey",
     "project": "kernel/mainline",
     "repository": "Wtf-OS/android_kernel_motorola_msm8916_mainline",
-    "commit": "231600bbd11aabf9eb1181710f68f064ee34ddf1",
+    "commit": "ea288ded0aa385cfa103cf455bbb87b927680bb9",
     "verified": true,
     "branch": "lineage-24.0-mainline"
   },
@@ -123,7 +123,7 @@
     "path": "/home/debian/osprey-port/lineage/frameworks/av",
     "project": "frameworks/av",
     "repository": "Wtf-OS/android_frameworks_av",
-    "commit": "aeb305dcfc012f06b071b909095f3e48f1f706e8",
+    "commit": "d5f3d80222131681bd984bf6cb1eec81ed2920a7",
     "verified": true,
     "branch": "lineage-24.0-mainline"
   },
@@ -131,7 +131,7 @@
     "path": "/home/debian/osprey-port/lineage/system/core",
     "project": "system/core",
     "repository": "Wtf-OS/android_system_core",
-    "commit": "c2d6043bd6a9a614318c1d9266986957b5fd05dd",
+    "commit": "c77987c119dd7cf565688f86060e4d6a58040007",
     "verified": true,
     "branch": "lineage-24.0-mainline"
   }

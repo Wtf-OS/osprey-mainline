@@ -1,0 +1,31 @@
+--- a/mainline-boot/init.osprey.rc
++++ b/mainline-boot/init.osprey.rc
+@@ -60,14 +60,24 @@
+     exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/snd.ko
+     exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/snd-timer.ko
+     exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/snd-pcm.ko
++    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/snd-compress.ko
+     exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/snd-soc-core.ko
+-    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/snd-soc-lpass-platform.ko
+-    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/snd-soc-lpass-cpu.ko
+-    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/snd-soc-lpass-apq8016.ko
++    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/qcom_pdr_msg.ko
++    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/pdr_interface.ko
++    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/apr.ko
++    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/snd-q6dsp-common.ko
++    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/q6core.ko
++    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/q6afe.ko
++    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/q6afe-clocks.ko
++    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/q6afe-dai.ko
++    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/q6adm.ko
++    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/q6routing.ko
++    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/q6asm.ko
++    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/q6asm-dai.ko
+     exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/snd-soc-qcom-common.ko
+-    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/snd-soc-apq8016-sbc.ko
+     exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/snd-soc-msm8916-analog.ko
+     exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/snd-soc-msm8916-digital.ko
++    exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/snd-soc-apq8016-sbc.ko
+     exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/fan54046-monitor.ko control_charging=1
+     exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/af_key.ko
+     exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/btqca.ko

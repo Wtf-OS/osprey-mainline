@@ -1,0 +1,32 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -476,6 +476,7 @@
+ 	bool swIspEnabled() const { return swIspEnabled_; }
+ 
+ protected:
++	void releaseDevice(Camera *camera) override;
+ 	int queueRequestDevice(Camera *camera, Request *request) override;
+ 
+ private:
+@@ -1305,7 +1306,7 @@
+     CameraLens *lens = sensor_->focusLens();
+     const int previousPosition = focusScanPosition_;
+     if (focusScanPosition_ >= focusEnd_) {
+-        // Search the full range if the local peak is clipped or contrast collapses.
++        // shortcut: a local scan can miss a distant peak; continuous AF needs scene-change detection.
+         if (focusLocal_ &&
+             ((focusBestPosition_ == focusStart_ && focusStart_ > 0) ||
+              (focusBestPosition_ == focusEnd_ && focusEnd_ < 511) ||
+@@ -1991,6 +1992,12 @@
+ 		return data->video_->exportBuffers(count, buffers);
+ }
+ 
++void SimplePipelineHandler::releaseDevice(Camera *camera)
++{
++    // Retain focus across stream switches, but refocus when a client opens the camera again.
++    cameraData(camera)->focusState_ = controls::AfStateIdle;
++}
++
+ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlList *controls)
+ {
+ 	SimpleCameraData *data = cameraData(camera);

@@ -1,0 +1,12 @@
+--- a/src/android/mm/generic_camera_buffer.cpp
++++ b/src/android/mm/generic_camera_buffer.cpp
+@@ -256,7 +256,8 @@
+ {
+ 	ASSERT(bufferLength_ >= 0);
+ 
+-	return std::min<unsigned int>(bufferLength_, maxJpegBufferSize);
++	// The dma-buf allocation may include padding beyond the mapped BLOB plane.
++	return planeInfo_.empty() ? 0 : std::min<size_t>(planeInfo_[0].size, maxJpegBufferSize);
+ }
+ 
+ void CameraBuffer::Private::map()

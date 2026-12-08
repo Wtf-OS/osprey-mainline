@@ -1,0 +1,97 @@
+From 55dad75c06a1d9ae0e08a218f92343f8d696837a Mon Sep 17 00:00:00 2001
+From: MrBoombastic <contact@amroz.xyz>
+Date: Tue, 8 Dec 2026 22:53:30 +0100
+Subject: [PATCH] fix(sepolicy): allow osprey mainline boot services
+
+Change-Id: I2460abc2abb3a4932b21b4b3b551372c5159deed
+---
+ build/soong/service_fuzzer_bindings.go | 2 ++
+ private/init.te                        | 2 ++
+ private/kernel.te                      | 6 ++++++
+ private/mediacodeclist_generator.te    | 3 +++
+ private/policy_capabilities            | 2 ++
+ private/service_contexts               | 2 ++
+ private/storaged.te                    | 2 ++
+ 7 files changed, 19 insertions(+)
+
+diff --git a/build/soong/service_fuzzer_bindings.go b/build/soong/service_fuzzer_bindings.go
+index dd83ae0..c53668f 100644
+--- a/build/soong/service_fuzzer_bindings.go
++++ b/build/soong/service_fuzzer_bindings.go
+@@ -76,6 +76,8 @@ var (
+ 		"android.hardware.gatekeeper.IGatekeeper/default":                                    EXCEPTION_NO_FUZZER,
+ 		"android.hardware.gnss.IGnss/default":                                                EXCEPTION_NO_FUZZER,
+ 		"android.hardware.graphics.allocator.IAllocator/default":                             EXCEPTION_NO_FUZZER,
++		// Native passthrough library; no Binder service implementation.
++		"mapper/minigbm": EXCEPTION_NO_FUZZER,
+ 		"android.hardware.graphics.composer3.IComposer/default":                              EXCEPTION_NO_FUZZER,
+ 		"android.hardware.tv.mediaquality.IPictureProfileChangedListener/default":            EXCEPTION_NO_FUZZER,
+ 		"android.hardware.health.storage.IStorage/default":                                   EXCEPTION_NO_FUZZER,
+diff --git a/private/init.te b/private/init.te
+index f1baa5b..fbbf106 100644
+--- a/private/init.te
++++ b/private/init.te
+@@ -887,3 +887,5 @@ neverallow { domain -init } keystore_listen_prop:property_service set;
+ 
+ # Only init can set ro.init.mnt_ns.count
+ neverallow { domain -init } init_mnt_ns_prop:property_service set;
++
++allow init sysfs_block:file w_file_perms;
+diff --git a/private/kernel.te b/private/kernel.te
+index 45de04f..6bfa3b2 100644
+--- a/private/kernel.te
++++ b/private/kernel.te
+@@ -220,3 +220,9 @@ neverallow kernel self:global_capability_class_set { dac_override dac_read_searc
+ 
+ # Nobody should be ptracing kernel threads
+ neverallow * kernel:process ptrace;
++
++# Native devtmpfs worker creates/removes nodes; ueventd labels the visible /dev.
++allow kernel device:dir { write add_name remove_name };
++type_transition kernel device:blk_file block_device;
++allow kernel block_device:blk_file { create setattr unlink };
++allow kernel device:chr_file { create setattr unlink };
+diff --git a/private/mediacodeclist_generator.te b/private/mediacodeclist_generator.te
+index cd9b9e6..ac485dd 100644
+--- a/private/mediacodeclist_generator.te
++++ b/private/mediacodeclist_generator.te
+@@ -9,3 +9,6 @@ add_service(mediacodeclist_generator, mediacodeclist_generator_service)
+ # Querying Codec HALs
+ hal_client_domain(mediacodeclist_generator, hal_omx)
+ hal_client_domain(mediacodeclist_generator, hal_codec2)
++
++# Codec discovery reads the platform media configuration.
++get_prop(mediacodeclist_generator, media_config_prop)
+diff --git a/private/policy_capabilities b/private/policy_capabilities
+index d9c2721..2747772 100644
+--- a/private/policy_capabilities
++++ b/private/policy_capabilities
+@@ -24,3 +24,5 @@ policycap functionfs_seclabel;
+ 
+ # Enable extended permissions for netlink sockets.
+ policycap netlink_xperm;
++
++policycap memfd_class;
+diff --git a/private/service_contexts b/private/service_contexts
+index de00043..5a9ddae 100644
+--- a/private/service_contexts
++++ b/private/service_contexts
+@@ -575,3 +575,5 @@ wifi_usd                                  u:object_r:wifi_usd_service:s0
+ wifi_mainline_supplicant                  u:object_r:wifi_mainline_supplicant_service:s0
+ window                                    u:object_r:window_service:s0
+ *                                         u:object_r:default_android_service:s0
++
++mapper/minigbm u:object_r:hal_graphics_mapper_service:s0
+diff --git a/private/storaged.te b/private/storaged.te
+index 9ec9c1d..34c6391 100644
+--- a/private/storaged.te
++++ b/private/storaged.te
+@@ -67,3 +67,5 @@ allow storaged dumpstate:fifo_file write;
+ ###
+ neverallow storaged domain:process ptrace;
+ neverallow storaged self:capability_class_set *;
++
++allow storaged sysfs_block:file r_file_perms;
+-- 
+2.47.3
+

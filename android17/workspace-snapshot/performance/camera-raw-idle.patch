@@ -1,0 +1,87 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -306,6 +306,7 @@
+ 			 V4L2Subdevice::Whence whence,
+ 			 Transform transform = Transform::Identity);
+ 	void imageBufferReady(FrameBuffer *buffer);
++	void recycleCaptureBuffer(FrameBuffer *buffer);
+ 	void clearIncompleteRequests();
+ 
+ 	unsigned int streamIndex(const Stream *stream) const
+@@ -377,6 +378,7 @@
+ 		std::map<const Stream *, FrameBuffer *> outputs;
+ 	};
+ 	std::queue<RequestOutputs> conversionQueue_;
++	std::queue<FrameBuffer *> idleCaptureBuffers_;
+ 	bool useConversion_;
+ 
+ 	std::unique_ptr<Converter> converter_;
+@@ -1083,7 +1085,7 @@
+ 	if (useConversion_) {
+ 		if (conversionQueue_.empty()) {
+ 			if (!rawStream_)
+-				video_->queueBuffer(buffer);
++				recycleCaptureBuffer(buffer);
+ 			return;
+ 		}
+ 
+@@ -1144,6 +1146,18 @@
+ 	pipe()->completeRequest(request);
+ }
+ 
++void SimpleCameraData::recycleCaptureBuffer(FrameBuffer *buffer)
++{
++	const Size output = streams_[0].configuration().size;
++	if (swIsp_ && !rawStream_ && output.width * output.height > 8000000 &&
++	    conversionQueue_.empty()) {
++		/* Idle full-resolution DMA competes with CPU ISP for memory bandwidth. */
++		idleCaptureBuffers_.push(buffer);
++	} else {
++		video_->queueBuffer(buffer);
++	}
++}
++
+ void SimpleCameraData::conversionInputDone(FrameBuffer *buffer)
+ {
+ 	if (rawStream_) {
+@@ -1153,7 +1167,7 @@
+ 			tryCompleteRequest(request);
+ 	} else if (!stopping_) {
+ 		/* Queue the input buffer back for capture. */
+-		video_->queueBuffer(buffer);
++		recycleCaptureBuffer(buffer);
+ 	}
+ }
+ 
+@@ -1901,8 +1915,8 @@
+ 	inputCfg.size = pipeConfig->captureSize;
+ 	inputCfg.stride = captureFormat.planes[0].bpl;
+ 	/* Supply both ping-pong slots while processing preview; bound full-resolution RAM. */
+-	data->conversionBufferCount_ = data->swIsp_ &&
+-		inputCfg.size.width * inputCfg.size.height <= 8000000 ? 4 : kNumInternalBuffers;
++	data->conversionBufferCount_ = data->swIsp_ ?
++		(inputCfg.size.width * inputCfg.size.height <= 8000000 ? 4 : 3) : kNumInternalBuffers;
+ 	inputCfg.bufferCount = data->conversionBufferCount_;
+ 
+ 	if (data->converter_) {
+@@ -2118,6 +2132,7 @@
+ 	video->releaseBuffers();
+ 
+ 	data->clearIncompleteRequests();
++	data->idleCaptureBuffers_ = {};
+ 	data->conversionBuffers_.clear();
+ 
+ 	releasePipeline(data);
+@@ -2168,6 +2183,12 @@
+ 		data->conversionQueue_.push({ request, std::move(buffers) });
+ 		if (data->swIsp_)
+ 			data->swIsp_->queueRequest(request->sequence(), request->controls());
++		while (!data->idleCaptureBuffers_.empty()) {
++			ret = data->video_->queueBuffer(data->idleCaptureBuffers_.front());
++			if (ret < 0)
++				return ret;
++			data->idleCaptureBuffers_.pop();
++		}
+ 	}
+ 
+ 	return 0;

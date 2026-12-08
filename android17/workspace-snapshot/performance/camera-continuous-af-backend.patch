@@ -1,0 +1,297 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -9,6 +9,7 @@
+ #include "osprey_crop.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <cstdlib>
+ #include <iterator>
+ #include <list>
+@@ -386,12 +387,23 @@
+ 	SimpleFrames frameInfo_;
+ 	void addFocusControls();
+ 	void focusControls(const ControlList &controls);
++	void startFocusScan(bool preserveWindow = false);
++	bool focusNeedsScan(double score, double mean, uint64_t nowNs);
+ 	Rectangle focusWindow_;
+     Rectangle focusScanWindow_;
+     uint32_t flashSequence_ = UINT32_MAX;
+     uint64_t flashStart_ = 0;
+     bool flashTorch_ = false;
+ 	int focusMode_ = controls::AfModeAuto;
++	int focusPauseState_ = controls::AfPauseStateRunning;
++	double focusReferenceScore_ = 0;
++	double focusScanMean_ = 0;
++	unsigned int focusExposureRestarts_ = 0;
++	double focusReferenceMean_ = 0;
++	double focusMonitorMean_ = 0;
++	unsigned int focusSceneSamples_ = 0;
++	uint64_t focusMonitorAfter_ = 0;
++	Rectangle focusReferenceWindow_;
+ 	int focusState_ = controls::AfStateIdle;
+ 	int focusScanPosition_ = -1;
+ 	uint64_t focusValidAfter_ = 0;
+@@ -1196,34 +1208,34 @@
+         map[&controls::draft::OspreyFlashMode] = ControlInfo(0, 3, 0);
+     }
+     if (sensor_->model() == "s5k3m2" && sensor_->focusLens()) {
+-        map[&controls::AfMode] = ControlInfo(controls::AfModeManual, controls::AfModeAuto);
++        map[&controls::AfMode] = ControlInfo(controls::AfModeManual, controls::AfModeContinuous);
++        map[&controls::AfPause] = ControlInfo(controls::AfPauseImmediate, controls::AfPauseResume, controls::AfPauseResume);
+         map[&controls::AfWindows] = ControlInfo(Rectangle{}, Rectangle(sensor_->resolution()));
+         map[&controls::AfTrigger] = ControlInfo(controls::AfTriggerStart, controls::AfTriggerCancel);
+     }
+     controlInfo_ = ControlInfoMap(std::move(map), controls::controls);
+ }
+ 
+-void SimpleCameraData::focusControls(const ControlList &ctrls)
+-{
+-    if (sensor_->model() != "s5k3m2" || !sensor_->focusLens())
+-        return;
+-    if (auto windows = ctrls.get(controls::AfWindows))
+-        focusWindow_ = windows->empty() ? Rectangle{} : (*windows)[0];
+-    if (auto mode = ctrls.get(controls::AfMode)) {
+-        if (*mode != focusMode_) {
+-            focusMode_ = *mode;
++void SimpleCameraData::startFocusScan(bool preserveWindow)
++{
++    timespec monitorNow;
++    clock_gettime(CLOCK_MONOTONIC, &monitorNow);
++    focusMonitorAfter_ = uint64_t(monitorNow.tv_sec) * 1000000000ULL + monitorNow.tv_nsec + 2000000000ULL;
++    focusSceneSamples_ = 0;
++    focusScanMean_ = 0;
++    if (preserveWindow) {
++        if (++focusExposureRestarts_ > 2) {
+             focusScanPosition_ = -1;
+-            focusState_ = controls::AfStateIdle;
++            focusState_ = controls::AfStateFailed;
++            focusSettling_ = false;
++            return;
+         }
++    } else {
++        focusExposureRestarts_ = 0;
+     }
+-    if (auto trigger = ctrls.get(controls::AfTrigger)) {
+-        if (*trigger == controls::AfTriggerCancel) {
+-            focusScanPosition_ = -1;
+-            focusState_ = controls::AfStateIdle;
+-        } else if (focusMode_ == controls::AfModeAuto && focusScanPosition_ < 0) {
+             focusLocal_ = focusState_ == controls::AfStateFocused &&
+                           focusBestScore_ > 0 && focusWindow_ == focusScanWindow_;
+-            focusScanWindow_ = focusWindow_;
++            if (!preserveWindow) focusScanWindow_ = focusWindow_;
+             focusPreviousScore_ = focusBestScore_;
+             focusStart_ = focusLocal_ ? std::max(0, focusBestPosition_ - 48) : 0;
+             focusEnd_ = focusLocal_ ? std::min(511, focusBestPosition_ + 48) : 511;
+@@ -1241,17 +1253,83 @@
+             focusBrightnessDeadline_ = 0;
+             timespec now;
+             clock_gettime(CLOCK_MONOTONIC, &now);
+-            focusValidAfter_ = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec + 150000000ULL;
++            focusValidAfter_ = std::max<uint64_t>(focusValidAfter_, uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec + 150000000ULL);
+             focusState_ = controls::AfStateScanning;
++}
++
++bool SimpleCameraData::focusNeedsScan(double score, double mean, uint64_t nowNs)
++{
++    if (nowNs < focusMonitorAfter_)
++        return false;
++    focusMonitorAfter_ = nowNs + 250000000ULL;
++    const bool stable = focusMonitorMean_ > 20 && std::abs(mean - focusMonitorMean_) <= focusMonitorMean_ * 0.1;
++    focusMonitorMean_ = mean;
++    if (mean <= 20 || score <= 0 || !std::isfinite(mean) || !std::isfinite(score)) {
++        focusSceneSamples_ = 0;
++        return false;
++    }
++    if (focusReferenceScore_ <= 0) {
++        focusReferenceScore_ = score;
++        focusReferenceMean_ = mean;
++        focusReferenceWindow_ = focusWindow_;
++    }
++    // shortcut: contrast/luma changes approximate a scene change until motion/AE statistics are available.
++    const bool changed = focusWindow_ != focusReferenceWindow_ ||
++        score < focusReferenceScore_ * 0.65 || score > focusReferenceScore_ * 1.75 ||
++        std::abs(mean - focusReferenceMean_) > focusReferenceMean_ * 0.3 ||
++        focusState_ == controls::AfStateIdle || focusState_ == controls::AfStateFailed;
++    focusSceneSamples_ = stable && changed ? focusSceneSamples_ + 1 : 0;
++    if (focusSceneSamples_ < 3)
++        return false;
++    focusSceneSamples_ = 0;
++    return true;
++}
++
++void SimpleCameraData::focusControls(const ControlList &ctrls)
++{
++    if (sensor_->model() != "s5k3m2" || !sensor_->focusLens())
++        return;
++    if (auto windows = ctrls.get(controls::AfWindows))
++        focusWindow_ = windows->empty() ? Rectangle{} : (*windows)[0];
++    if (auto mode = ctrls.get(controls::AfMode)) {
++        if (*mode != focusMode_) {
++            focusMode_ = *mode;
++            focusScanPosition_ = -1;
++            focusState_ = controls::AfStateIdle;
++            focusPauseState_ = controls::AfPauseStateRunning;
++            focusReferenceScore_ = 0;
++            if (focusMode_ == controls::AfModeContinuous)
++                startFocusScan();
+         }
+     }
++    if (focusMode_ == controls::AfModeContinuous) {
++        const auto pause = ctrls.get(controls::AfPause);
++        if (pause && *pause == controls::AfPauseResume)
++            focusPauseState_ = controls::AfPauseStateRunning;
++        if (focusPauseState_ == controls::AfPauseStateRunning && focusWindow_ != focusScanWindow_)
++            startFocusScan();
++        if (pause && *pause != controls::AfPauseResume && focusPauseState_ != controls::AfPauseStatePaused)
++            focusPauseState_ = *pause == controls::AfPauseDeferred && focusScanPosition_ >= 0 ?
++                controls::AfPauseStatePausing : controls::AfPauseStatePaused;
++        return;
++    }
++    if (auto trigger = ctrls.get(controls::AfTrigger)) {
++        if (*trigger == controls::AfTriggerCancel) {
++            focusScanPosition_ = -1;
++            focusState_ = controls::AfStateIdle;
++        } else if (focusMode_ == controls::AfModeAuto && focusScanPosition_ < 0) {
++            startFocusScan();
++        }
++    }
+ }
+ 
+ void SimpleCameraData::focusBuffer(FrameBuffer *buffer)
+ {
+     if (buffer->metadata().status != FrameMetadata::FrameSuccess)
+         return;
+-    if (focusScanPosition_ < 0)
++    const bool monitoring = focusScanPosition_ < 0 && focusMode_ == controls::AfModeContinuous &&
++                            focusPauseState_ == controls::AfPauseStateRunning;
++    if ((focusScanPosition_ < 0 && !monitoring) || focusPauseState_ == controls::AfPauseStatePaused)
+         return;
+     const StreamConfiguration &cfg = streams_[0].configuration();
+     if (cfg.pixelFormat != formats::NV12 ||
+@@ -1261,7 +1339,9 @@
+     timespec now;
+     clock_gettime(CLOCK_MONOTONIC, &now);
+     const uint64_t nowNs = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec;
+-    if (buffer->metadata().timestamp < focusValidAfter_) {
++    if (monitoring && (nowNs < focusMonitorAfter_ || cfg.size.width * cfg.size.height > 2000000))
++        return;
++    if (!monitoring && buffer->metadata().timestamp < focusValidAfter_) {
+         if (nowNs > focusValidAfter_ + 2000000000ULL) {
+             focusScanPosition_ = -1;
+             focusState_ = controls::AfStateFailed;
+@@ -1277,12 +1357,13 @@
+     unsigned int count = 0;
+     unsigned int left = cfg.size.width / 4, top = cfg.size.height / 4;
+     unsigned int right = cfg.size.width * 3 / 4, bottom = cfg.size.height * 3 / 4;
+-    if (focusScanWindow_.width && focusScanWindow_.height) {
++    const Rectangle &measureWindow = monitoring ? focusWindow_ : focusScanWindow_;
++    if (measureWindow.width && measureWindow.height) {
+         const Rectangle crop = buffer->request()->_d()->metadata().get(controls::ScalerCrop).value_or(sensorCrop_);
+-        left = std::clamp<int64_t>(int64_t(focusScanWindow_.x - crop.x) * cfg.size.width / crop.width, 2, cfg.size.width - 3);
+-        right = std::clamp<int64_t>((int64_t(focusScanWindow_.x) + focusScanWindow_.width - crop.x) * cfg.size.width / crop.width, left + 1, cfg.size.width - 2);
+-        top = std::clamp<int64_t>(int64_t(focusScanWindow_.y - crop.y) * cfg.size.height / crop.height, 2, cfg.size.height - 3);
+-        bottom = std::clamp<int64_t>((int64_t(focusScanWindow_.y) + focusScanWindow_.height - crop.y) * cfg.size.height / crop.height, top + 1, cfg.size.height - 2);
++        left = std::clamp<int64_t>(int64_t(measureWindow.x - crop.x) * cfg.size.width / crop.width, 2, cfg.size.width - 3);
++        right = std::clamp<int64_t>((int64_t(measureWindow.x) + measureWindow.width - crop.x) * cfg.size.width / crop.width, left + 1, cfg.size.width - 2);
++        top = std::clamp<int64_t>(int64_t(measureWindow.y - crop.y) * cfg.size.height / crop.height, 2, cfg.size.height - 3);
++        bottom = std::clamp<int64_t>((int64_t(measureWindow.y) + measureWindow.height - crop.y) * cfg.size.height / crop.height, top + 1, cfg.size.height - 2);
+     }
+     for (unsigned int row = top; row < bottom; row += 8) {
+         for (unsigned int col = left; col < right; col += 8) {
+@@ -1316,9 +1397,33 @@
+         LOG(SimplePipeline, Info) << "Osprey AF brightness settled mean-y " << mean;
+     }
+     const double score = gradient * count / std::max(1.0, light * light);
++    const double mean = light / std::max(1U, count);
++    if (monitoring) {
++        if (focusNeedsScan(score, mean, nowNs)) {
++            if (focusWindow_ != focusReferenceWindow_ || score < focusReferenceScore_ * 0.35 ||
++                score > focusReferenceScore_ * 1.75 || std::abs(mean - focusReferenceMean_) > focusReferenceMean_ * 0.3)
++                focusState_ = controls::AfStateIdle;
++            LOG(SimplePipeline, Info) << "Osprey continuous AF scene change contrast " << score << " mean-y " << mean;
++            startFocusScan();
++        }
++        return;
++    }
++    if (!focusScanMean_)
++        focusScanMean_ = mean;
++    if (mean <= 20 || std::abs(mean - focusScanMean_) > focusScanMean_ * 0.2) {
++        LOG(SimplePipeline, Info) << "Osprey AF exposure changed from " << focusScanMean_ << " to " << mean;
++        startFocusScan(true);
++        return;
++    }
+     if (focusSettling_) {
+         focusScanPosition_ = -1;
+-        focusState_ = focusBestScore_ > 0 ? controls::AfStateFocused : controls::AfStateFailed;
++        focusState_ = focusBestScore_ > 0 && score >= focusBestScore_ * 0.8 ? controls::AfStateFocused : controls::AfStateFailed;
++        focusReferenceScore_ = score;
++        focusReferenceMean_ = mean;
++        focusMonitorMean_ = mean;
++        focusReferenceWindow_ = focusScanWindow_;
++        focusMonitorAfter_ = nowNs + (focusState_ == controls::AfStateFocused ? 500000000ULL : 2000000000ULL);
++        focusSceneSamples_ = 0;
+         LOG(SimplePipeline, Info) << "Osprey focus selected " << focusBestPosition_
+                                  << " settled contrast " << score
+                                  << " scan contrast " << focusBestScore_;
+@@ -1374,7 +1479,15 @@
+ 
+ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
+ {
++	const int previousFocusState = focusState_;
+ 	focusBuffer(buffer);
++	if (focusPauseState_ == controls::AfPauseStatePausing && focusScanPosition_ < 0)
++		focusPauseState_ = controls::AfPauseStatePaused;
++	if (focusState_ == controls::AfStateFailed && previousFocusState != controls::AfStateFailed) {
++		timespec now;
++		clock_gettime(CLOCK_MONOTONIC, &now);
++		focusMonitorAfter_ = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec + 2000000000ULL;
++	}
+ 	SimplePipelineHandler *pipe = SimpleCameraData::pipe();
+ 
+ 	/* Complete the buffer and the request. */
+@@ -1383,6 +1496,7 @@
+ 		{
+ 		request->_d()->metadata().set(controls::AfState, focusState_);
+ 		request->_d()->metadata().set(controls::AfMode, focusMode_);
++		request->_d()->metadata().set(controls::AfPauseState, focusPauseState_);
+ 	}
+ 	if (pipe->completeBuffer(request, buffer))
+ 		tryCompleteRequest(request);
+@@ -2025,7 +2139,11 @@
+ void SimplePipelineHandler::releaseDevice(Camera *camera)
+ {
+     // Retain focus across stream switches, but refocus when a client opens the camera again.
+-    cameraData(camera)->focusState_ = controls::AfStateIdle;
++    SimpleCameraData *data = cameraData(camera);
++    data->focusState_ = controls::AfStateIdle;
++    data->focusMode_ = controls::AfModeAuto;
++    data->focusPauseState_ = controls::AfPauseStateRunning;
++    data->focusReferenceScore_ = 0;
+ }
+ 
+ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlList *controls)
+@@ -2136,7 +2254,12 @@
+ 
+ 	const bool restoreFocus = data->focusState_ == controls::AfStateFocused;
+ 	data->focusWindow_ = {};
+-	data->focusMode_ = controls::AfModeAuto;
++	if (!restoreFocus) {
++		data->focusReferenceScore_ = 0;
++		data->focusMonitorMean_ = 0;
++	}
++	data->focusSceneSamples_ = 0;
++	data->focusMonitorAfter_ = 0;
+ 	data->focusState_ = controls::AfStateIdle;
+ 	data->focusScanPosition_ = -1;
+     data->focusLocal_ = false;
+@@ -2159,6 +2282,8 @@
+             data->focusStep_ = 64;
+             data->focusEnd_ = 511;
+             data->focusSettling_ = false;
++            data->focusScanMean_ = 0;
++            data->focusExposureRestarts_ = 0;
+             data->focusBrightnessMean_ = 0;
+             data->focusBrightnessSamples_ = 0;
+             data->focusBrightnessDeadline_ = 0;

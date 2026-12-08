@@ -1,0 +1,82 @@
+--- a/src/android/jpeg/encoder_libjpeg.cpp
++++ b/src/android/jpeg/encoder_libjpeg.cpp
+@@ -10,6 +10,7 @@
+ #include <fcntl.h>
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #ifdef __ARM_NEON
+ #include <arm_neon.h>
+ #endif
+@@ -481,11 +482,11 @@
+     if (!validNVRaw(src) || dest.empty())
+         return -EINVAL;
+     const unsigned int width = compress_.image_width, height = compress_.image_height;
+-    const unsigned int bandRows = ((height + 15) / 16 + 3) / 4;
++    const unsigned int bandRows = ((height + 15) / 16 + 7) / 8;
+     const unsigned int bandHeight = bandRows * 16;
+     const unsigned int count = (height + bandHeight - 1) / bandHeight;
+     const unsigned int interval = bandRows * ((width + 15) / 16);
+-    if (interval > 65535 || !count || count > 4)
++    if (interval > 65535 || !count || count > 8)
+         return -ENOTSUP;
+ 
+     struct Job {
+@@ -497,7 +498,7 @@
+         std::unique_ptr<uint8_t[]> bytes;
+         int size = -EIO, header = -EINVAL;
+     };
+-    std::array<Job, 4> jobs{};
++    std::array<Job, 8> jobs{};
+     const auto worker = [](void *context) -> void * {
+         auto &job = *static_cast<Job *>(context);
+         const EncoderLibJpeg &parent = *job.parent;
+@@ -539,8 +540,6 @@
+         return nullptr;
+     };
+ 
+-    std::array<pthread_t, 4> threads{};
+-    std::array<bool, 4> created{};
+     for (unsigned int i = 0; i < count; ++i) {
+         Job &job = jobs[i];
+         job.parent = this;
+@@ -551,15 +550,31 @@
+         job.quality = quality;
+         job.interval = interval;
+         // shortcut: 16 MiB scratch budget; raise only after measuring memory headroom.
+-        job.capacityLimit = std::min(dest.size(), size_t(4 * 1024 * 1024));
+-        if (i + 1 < count && !pthread_create(&threads[i], nullptr, worker, &job))
+-            created[i] = true;
+-        else
+-            worker(&job);
++        job.capacityLimit = std::min(dest.size(), size_t(2 * 1024 * 1024));
+     }
+-    for (unsigned int i = 0; i < count; ++i)
+-        if (created[i])
+-            pthread_join(threads[i], nullptr);
++
++    // More MCU bands balance uneven scenes without oversubscribing four CPU cores.
++    struct Work {
++        Job *jobs;
++        unsigned int count;
++        void *(*run)(void *);
++        std::atomic<unsigned int> next{0};
++    } work{jobs.data(), count, worker};
++    const auto dispatch = [](void *context) -> void * {
++        auto &work = *static_cast<Work *>(context);
++        for (;;) {
++            const unsigned int i = work.next.fetch_add(1, std::memory_order_relaxed);
++            if (i >= work.count) return nullptr;
++            work.run(&work.jobs[i]);
++        }
++    };
++    std::array<pthread_t, 3> threads{};
++    std::array<bool, 3> created{};
++    for (unsigned int i = 0; i < threads.size(); ++i)
++        created[i] = !pthread_create(&threads[i], nullptr, dispatch, &work);
++    dispatch(&work);
++    for (unsigned int i = 0; i < threads.size(); ++i)
++        if (created[i]) pthread_join(threads[i], nullptr);
+ 
+     if (jobs[0].size < 0 || jobs[0].header < 0)
+         return -EIO;

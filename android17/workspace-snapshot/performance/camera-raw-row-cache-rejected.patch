@@ -1,0 +1,62 @@
+--- a/src/libcamera/software_isp/raw64/raw-abi-render.h
++++ b/src/libcamera/software_isp/raw64/raw-abi-render.h
+@@ -20,11 +20,24 @@
+     std::array<Job,4> jobs;
+     const auto work = [](void *opaque) -> void * {
+         auto &j = *static_cast<Job *>(opaque); const auto &r = *j.q;
++        // Keep repeated Bayer neighbour reads off uncached camera DMA memory.
++        alignas(64) std::array<std::array<uint8_t,4160*5/4+3>,3> rawRows;
++        std::array<unsigned,3> cachedRows{UINT32_MAX,UINT32_MAX,UINT32_MAX};
++        const auto inputRow = [&](unsigned y) {
++            const unsigned slot = y % rawRows.size();
++            if (cachedRows[slot] != y) {
++                memcpy(rawRows[slot].data(),
++                       j.input + size_t(y) * r.inputStride + r.inputOffset - 2,
++                       r.width * 5 / 4 + 3);
++                cachedRows[slot] = y;
++            }
++            return rawRows[slot].data() + 2;
++        };
+         const auto row = [&](unsigned y, uint8_t *dst) {
+             const uint8_t *rows[] = {
+-                j.input + size_t(y ? y-1 : 1) * r.inputStride + r.inputOffset,
+-                j.input + size_t(y) * r.inputStride + r.inputOffset,
+-                j.input + size_t(y+1 < r.height ? y+1 : r.height-2) * r.inputStride + r.inputOffset
++                inputRow(y ? y-1 : 1),
++                inputRow(y),
++                inputRow(y+1 < r.height ? y+1 : r.height-2)
+             };
+             switch (r.pattern ^ (y & 1)) {
+             case 0: j.engine->template debayer10P_BGBG_BGR888<true,false>(dst,rows); break;
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -825,7 +825,8 @@
+ #if defined(__arm__)
+ 	// shortcut: only validated full-height RAW10 photos; extend after live preview/front parity checks.
+ 	if (!ccmEnabled && colourBoost_ && window_.y == 0 && !(window_.width & 7) &&
+-	    window_.width * window_.height > 8000000 &&
++	    (window_.width * window_.height > 8000000 ||
++         (window_.width == 1920 && window_.height == 1080)) &&
+ 	    access("/vendor/bin/libcamera/raw64_worker", X_OK) == 0) {
+ 		if (debayer0_ == &DebayerCpu::debayer10P_BGBG_BGR888<true, false>) raw64Pattern_ = 0;
+ 		if (debayer0_ == &DebayerCpu::debayer10P_GRGR_BGR888<true, false>) raw64Pattern_ = 1;
+@@ -1366,7 +1367,8 @@
+ 		}
+ 
+ 	};
+-	int conversionResult = cpuProcess();
++	// RAW64 renders every frame; CPU statistics are needed only on sampled frames.
++    int conversionResult = (!useRaw64 || frame % SwStatsCpu::kStatPerNumFrames == 0) ? cpuProcess() : 0;
+ 	if (useRaw64) {
+ 		const int fds[]{ input->planes()[0].fd.get(), raw64Scratch_->planes()[0].fd.get() };
+ 		rawabi::Reply reply;
+@@ -1381,7 +1383,8 @@
+ 			stats_->startFrame(frame);
+ 			conversionResult = cpuProcess();
+ 		} else {
+-			LOG(Debayer, Info) << "RAW64 photo frame=" << frame << " workerUs=" << reply.workerTimeLow;
++			if (window_.width * window_.height > 8000000 || frame % 60 == 0)
++				LOG(Debayer, Info) << "RAW64 photo frame=" << frame << " workerUs=" << reply.workerTimeLow;
+ 		}
+ 	}
+ 

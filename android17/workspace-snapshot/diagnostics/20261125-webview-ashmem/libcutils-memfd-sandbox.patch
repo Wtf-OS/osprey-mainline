@@ -1,0 +1,51 @@
+diff --git a/libcutils/ashmem-dev.cpp b/libcutils/ashmem-dev.cpp
+index 4d3a70a..30c2728 100644
+--- a/libcutils/ashmem-dev.cpp
++++ b/libcutils/ashmem-dev.cpp
+@@ -130,7 +130,11 @@ static bool __init_ashmem_rdev() {
+ 
+     struct stat st;
+     if (TEMP_FAILURE_RETRY(stat(ashmem_device_path.c_str(), &st)) == -1) {
+-        ALOGE("Unable to stat ashmem device: %m");
++        // Kernels without ashmem make every validity check land here; report it once.
++        static std::atomic<bool> reported;
++        if (!reported.exchange(true)) {
++            ALOGE("Unable to stat ashmem device: %m");
++        }
+         return false;
+     }
+     if (!S_ISCHR(st.st_mode)) {
+@@ -197,12 +201,15 @@ static int __ashmem_check_failure(int fd, int result) {
+ static bool is_memfd_fd(int fd) {
+     std::string fd_path = android::base::StringPrintf("/proc/self/fd/%d", fd);
+     std::string result;
+-    if (!android::base::Readlink(fd_path, &result)) {
+-        ALOGE("readlink(%s) failed: %m", fd_path.c_str());
+-        return false;
+-    }
+-
+-    if (!result.starts_with("/memfd:")) {
++    const bool named = android::base::Readlink(fd_path, &result);
++    if (!named) {
++        // Sandboxes such as the WebView renderer's seccomp policy block readlink. Only shmem
++        // files support seals, and the grow/shrink check below still applies, so rely on it.
++        if (errno != EPERM && errno != EACCES) {
++            ALOGE("readlink(%s) failed: %m", fd_path.c_str());
++            return false;
++        }
++    } else if (!result.starts_with("/memfd:")) {
+         return false;
+     }
+ 
+@@ -212,7 +219,10 @@ static bool is_memfd_fd(int fd) {
+     // process is using it, leading to time of check to time of use issues.
+     int seals = fcntl(fd, F_GET_SEALS);
+     if (seals == -1) {
+-        ALOGE("is_memfd_fd(%d): F_GET_SEALS failed: %m", fd);
++        // Without the name, failing here just means the fd is not shmem.
++        if (named) {
++            ALOGE("is_memfd_fd(%d): F_GET_SEALS failed: %m", fd);
++        }
+         return false;
+     }
+ 

@@ -1,0 +1,94 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -9,6 +9,7 @@
+ #include "osprey_crop.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cstdlib>
+ #include <iterator>
+ #include <list>
+@@ -2031,6 +2032,14 @@
+ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlList *controls)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
++    const auto phaseStart = std::chrono::steady_clock::now();
++    const auto traceStart = [&](const char *phase) {
++        const Size size = data->streams_[0].configuration().size;
++        if (size.width * size.height > 8000000)
++            LOG(SimplePipeline, Info) << "Osprey start phase " << phase << " elapsed-us "
++                << std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - phaseStart).count();
++    };
++
+     data->flashSequence_ = UINT32_MAX;
+     data->flashStart_ = 0;
+     data->flashTorch_ = false;
+@@ -2047,6 +2056,7 @@
+ 		return -EBUSY;
+ 	}
+ 
++	traceStart("acquire");
+ 	if (data->useConversion_ && !data->rawStream_) {
+ 		/*
+ 		 * When using the converter allocate a fixed number of internal
+@@ -2088,6 +2098,7 @@
+ 		return ret;
+ 	}
+ 
++	traceStart("allocate");
+ 	video->bufferReady.connect(data, &SimpleCameraData::imageBufferReady);
+ 
+ 	data->delayedCtrls_->reset();
+@@ -2108,6 +2119,8 @@
+ 	data->stopping_ = false;
+ 
+ 	ret = video->streamOn();
++	traceStart("stream-on");
++
+ 	if (ret < 0) {
+ 		stop(camera);
+ 		return ret;
+@@ -2127,6 +2140,7 @@
+ 			return ret;
+ 		}
+ 
++	traceStart("isp-start");
+ 		/* Queue all internal buffers for capture. */
+ 		if (!data->rawStream_)
+ 			for (std::unique_ptr<FrameBuffer> &buffer : data->conversionBuffers_)
+@@ -2134,6 +2148,7 @@
+ 	}
+ 
+ 
++	traceStart("raw-queue");
+ 	const bool restoreFocus = data->focusState_ == controls::AfStateFocused;
+ 	data->focusWindow_ = {};
+ 	data->focusMode_ = controls::AfModeAuto;
+@@ -2170,6 +2185,7 @@
+         }
+     }
+ 
++	traceStart("focus");
+ 	return 0;
+ }
+ 
+--- a/src/android/jpeg/encoder_libjpeg.cpp
++++ b/src/android/jpeg/encoder_libjpeg.cpp
+@@ -378,7 +378,7 @@
+ 				  static_cast<const JOCTET *>(exifData.data()),
+ 				  exifData.size());
+ 
+-	LOG(JPEG, Debug) << "JPEG Encode Starting:" << compress_.image_width
++	LOG(JPEG, Info) << "JPEG Encode Starting:" << compress_.image_width
+ 			 << "x" << compress_.image_height;
+ 
+ 	if (raw420_) {
+@@ -391,7 +391,7 @@
+ 		compressRGB(src);
+ 
+ 	jpeg_finish_compress(&compress_);
+-	LOG(JPEG, Debug) << "JPEG raw420=" << raw420_ << " size="
++	LOG(JPEG, Info) << "JPEG raw420=" << raw420_ << " size="
+ 		<< compress_.image_width << "x" << compress_.image_height << " encode-us="
+ 		<< std::chrono::duration_cast<std::chrono::microseconds>(
+ 			std::chrono::steady_clock::now() - started).count();

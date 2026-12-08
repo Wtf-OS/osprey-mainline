@@ -1,0 +1,39 @@
+From 743b14200e8fc633948f3b93592d8fd9a9cbc852 Mon Sep 17 00:00:00 2001
+From: MrBoombastic <contact@amroz.xyz>
+Date: Sat, 3 Oct 2026 11:17:34 +0200
+Subject: [PATCH] perf(hidl): remove fixed HAL lookup delay
+
+Keep transport selection, interface checks and declared-service
+notification retries. Avoid sleeping on every legacy lookup.
+
+Change-Id: I9814d980c7d3cc040adc174599b40d49e726e2eb
+---
+ transport/ServiceManagement.cpp | 12 +++---------
+ 1 file changed, 3 insertions(+), 9 deletions(-)
+
+diff --git a/transport/ServiceManagement.cpp b/transport/ServiceManagement.cpp
+index 447701f..253de3a 100644
+--- a/transport/ServiceManagement.cpp
++++ b/transport/ServiceManagement.cpp
+@@ -927,15 +927,9 @@ sp<::android::hidl::base::V1_0::IBase> getRawServiceInternal(const std::string&
+     const bool allowLegacy = !kEnforceVintfManifest || (trebleTestingOverride && isDebuggable());
+     const bool vintfLegacy = (transport == Transport::EMPTY) && allowLegacy;
+ 
+-    if (!kEnforceVintfManifest) {
+-        ALOGE("getService: Potential race detected. The VINTF manifest is not being enforced. If "
+-              "a HAL server has a delay in starting and it is not in the manifest, it will not be "
+-              "retrieved. Please make sure all HALs on this device are in the VINTF manifest and "
+-              "enable PRODUCT_ENFORCE_VINTF_MANIFEST on this device (this is also enabled by "
+-              "PRODUCT_FULL_TREBLE). PRODUCT_ENFORCE_VINTF_MANIFEST will ensure that no race "
+-              "condition is possible here.");
+-        sleep(1);
+-    }
++    // Query immediately: a delay here stalls every legacy HAL lookup, including
++    // available services and optional graphics versions. Declared hwbinder
++    // services retain notification-based retries below when requested.
+ 
+     for (int tries = 0; !getStub && (vintfHwbinder || vintfLegacy); tries++) {
+         if (waiter == nullptr && tries > 0) {
+-- 
+2.47.3
+

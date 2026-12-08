@@ -1,0 +1,75 @@
+--- a/frameworks/ex/camera2/portability/src/com/android/ex/camera2/portability/AndroidCameraAgentImpl.java
++++ b/frameworks/ex/camera2/portability/src/com/android/ex/camera2/portability/AndroidCameraAgentImpl.java
+@@ -778,7 +778,7 @@
+         @Deprecated
+         @Override
+         public android.hardware.Camera getCamera() {
+-            if (getCameraState().isInvalid()) {
++            if (getCameraState().isInvalid() || mCamera != mCameraHandler.mCamera) {
+                 return null;
+             }
+             return mCamera;
+--- a/packages/apps/Camera2/src/com/android/camera/VideoModule.java
++++ b/packages/apps/Camera2/src/com/android/camera/VideoModule.java
+@@ -1087,11 +1087,25 @@
+     // Prepares media recorder.
+     private void initializeRecorder() {
+         Log.i(TAG, "initializeRecorder: " + Thread.currentThread());
+-        // If the mCameraDevice is null, then this activity is going to finish
+-        if (mCameraDevice == null) {
++        // Reject a proxy retained across camera close/reopen before unlocking or creating output.
++        if (mCameraDevice == null || mCameraDevice.getCamera() == null) {
+             Log.w(TAG, "null camera proxy, not recording");
+             return;
+         }
++        // Unlock the camera object before passing it to media recorder.
++        mCameraDevice.unlock();
++        // We rely here on the fact that the unlock call above is synchronous
++        // and blocks until it occurs in the handler thread. Thereby ensuring
++        // that we are up to date with handler requests, and if this proxy had
++        // ever been released by a prior command, it would be null.
++        Camera camera = mCameraDevice.getCamera();
++        // If the camera device is null, the camera proxy is stale and recording
++        // should be ignored.
++        if (camera == null) {
++            Log.w(TAG, "null camera within proxy, not recording");
++            return;
++        }
++
+         Intent intent = mActivity.getIntent();
+         Bundle myExtras = intent.getExtras();
+ 
+@@ -1129,20 +1143,6 @@
+         }
+ 
+         mMediaRecorder = new MediaRecorder();
+-        // Unlock the camera object before passing it to media recorder.
+-        mCameraDevice.unlock();
+-        // We rely here on the fact that the unlock call above is synchronous
+-        // and blocks until it occurs in the handler thread. Thereby ensuring
+-        // that we are up to date with handler requests, and if this proxy had
+-        // ever been released by a prior command, it would be null.
+-        Camera camera = mCameraDevice.getCamera();
+-        // If the camera device is null, the camera proxy is stale and recording
+-        // should be ignored.
+-        if (camera == null) {
+-            Log.w(TAG, "null camera within proxy, not recording");
+-            return;
+-        }
+-
+         mMediaRecorder.setCamera(camera);
+         mMediaRecorder.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
+         mMediaRecorder.setVideoSource(MediaRecorder.VideoSource.CAMERA);
+@@ -1369,6 +1369,12 @@
+                     initializeRecorder();
+                     if (mMediaRecorder == null) {
+                         Log.e(TAG, "Fail to initialize media recorder");
++                        mUI.setSwipingEnabled(true);
++                        mUI.showPassiveFocusIndicator();
++                        mAppController.getCameraAppUI().enableModeOptions();
++                        mAppController.getCameraAppUI().setShouldSuppressCaptureIndicator(false);
++                        closeCamera();
++                        requestCamera(mCameraId);
+                         return;
+                     }
+ 

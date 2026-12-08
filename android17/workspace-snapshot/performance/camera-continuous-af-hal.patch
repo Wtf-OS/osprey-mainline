@@ -1,0 +1,115 @@
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -909,17 +909,37 @@
+     }
+     if (camera_->controls().count(&controls::AfMode)) {
+         if (settings.getEntry(ANDROID_CONTROL_AF_MODE, &entry)) {
+-            if (*entry.data.u8 != ANDROID_CONTROL_AF_MODE_OFF &&
+-                *entry.data.u8 != ANDROID_CONTROL_AF_MODE_AUTO)
++            if (entry.count != 1)
+                 return -EINVAL;
+-            controls.set(controls::AfMode, *entry.data.u8 == ANDROID_CONTROL_AF_MODE_OFF ?
+-                controls::AfModeManual : controls::AfModeAuto);
++            switch (*entry.data.u8) {
++            case ANDROID_CONTROL_AF_MODE_OFF:
++                controls.set(controls::AfMode, controls::AfModeManual);
++                break;
++            case ANDROID_CONTROL_AF_MODE_AUTO:
++                controls.set(controls::AfMode, controls::AfModeAuto);
++                break;
++            case ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE:
++                if (!camera_->controls().count(&controls::AfPause) ||
++                    camera_->controls().at(&controls::AfMode).max().get<int32_t>() < controls::AfModeContinuous)
++                    return -EINVAL;
++                controls.set(controls::AfMode, controls::AfModeContinuous);
++                break;
++            default:
++                return -EINVAL;
++            }
+         }
+         if (settings.getEntry(ANDROID_CONTROL_AF_TRIGGER, &entry)) {
+-            if (*entry.data.u8 == ANDROID_CONTROL_AF_TRIGGER_START)
++            if (entry.count != 1)
++                return -EINVAL;
++            if (*entry.data.u8 == ANDROID_CONTROL_AF_TRIGGER_START) {
+                 controls.set(controls::AfTrigger, controls::AfTriggerStart);
+-            else if (*entry.data.u8 == ANDROID_CONTROL_AF_TRIGGER_CANCEL)
++                if (camera_->controls().count(&controls::AfPause))
++                    controls.set(controls::AfPause, controls::AfPauseDeferred);
++            } else if (*entry.data.u8 == ANDROID_CONTROL_AF_TRIGGER_CANCEL) {
+                 controls.set(controls::AfTrigger, controls::AfTriggerCancel);
++                if (camera_->controls().count(&controls::AfPause))
++                    controls.set(controls::AfPause, controls::AfPauseResume);
++            }
+         }
+     }
+     if (settings.getEntry(ANDROID_SCALER_CROP_REGION, &entry)) {
+@@ -1612,23 +1632,38 @@
+ 	value = ANDROID_CONTROL_AE_STATE_CONVERGED;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AE_STATE, value);
+ 
+-	value = metadata.get(controls::AfMode).value_or(controls::AfModeManual) == controls::AfModeAuto ?
+-        ANDROID_CONTROL_AF_MODE_AUTO : ANDROID_CONTROL_AF_MODE_OFF;
+-	resultMetadata->addEntry(ANDROID_CONTROL_AF_MODE, value);
+-
+-	value = ANDROID_CONTROL_AF_STATE_INACTIVE;
+-    if (auto state = metadata.get(controls::AfState)) {
+-        switch (*state) {
+-        case controls::AfStateScanning: value = ANDROID_CONTROL_AF_STATE_ACTIVE_SCAN; break;
+-        case controls::AfStateFocused: value = ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED; break;
+-        case controls::AfStateFailed: value = ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED; break;
+-        default: break;
++    const int afMode = metadata.get(controls::AfMode).value_or(controls::AfModeManual);
++    value = afMode == controls::AfModeAuto ? ANDROID_CONTROL_AF_MODE_AUTO :
++        afMode == controls::AfModeContinuous ? ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE : ANDROID_CONTROL_AF_MODE_OFF;
++    if (camera_->controls().count(&controls::AfMode) && settings.getEntry(ANDROID_CONTROL_AF_MODE, &entry) && entry.count == 1)
++        value = *entry.data.u8;
++    resultMetadata->addEntry(ANDROID_CONTROL_AF_MODE, value);
++    const bool continuousAf = value == ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE;
++    const bool lockedAf = metadata.get(controls::AfPauseState).value_or(controls::AfPauseStateRunning) == controls::AfPauseStatePaused;
++
++    const bool autofocus = value != ANDROID_CONTROL_AF_MODE_OFF;
++    value = ANDROID_CONTROL_AF_STATE_INACTIVE;
++    if (autofocus) {
++        const int state = metadata.get(controls::AfState).value_or(controls::AfStateIdle);
++        if (continuousAf && !lockedAf) {
++            switch (state) {
++            case controls::AfStateScanning: value = ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN; break;
++            case controls::AfStateFocused: value = ANDROID_CONTROL_AF_STATE_PASSIVE_FOCUSED; break;
++            case controls::AfStateFailed: value = ANDROID_CONTROL_AF_STATE_PASSIVE_UNFOCUSED; break;
++            default: break;
++            }
++        } else {
++            switch (state) {
++            case controls::AfStateScanning: value = continuousAf ? ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED : ANDROID_CONTROL_AF_STATE_ACTIVE_SCAN; break;
++            case controls::AfStateFocused: value = ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED; break;
++            case controls::AfStateFailed: value = ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED; break;
++            default: if (continuousAf && lockedAf) value = ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED; break;
++            }
+         }
+     }
+     resultMetadata->addEntry(ANDROID_CONTROL_AF_STATE, value);
+-
+-	value = ANDROID_CONTROL_AF_TRIGGER_IDLE;
+-	resultMetadata->addEntry(ANDROID_CONTROL_AF_TRIGGER, value);
++    value = settings.getEntry(ANDROID_CONTROL_AF_TRIGGER, &entry) && entry.count == 1 ? *entry.data.u8 : uint8_t(ANDROID_CONTROL_AF_TRIGGER_IDLE);
++    resultMetadata->addEntry(ANDROID_CONTROL_AF_TRIGGER, value);
+     if (camera_->controls().count(&controls::AfWindows)) {
+         if (settings.getEntry(ANDROID_CONTROL_AF_REGIONS, &entry))
+             resultMetadata->addEntry(ANDROID_CONTROL_AF_REGIONS, entry.data.i32, entry.count);
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -978,8 +978,12 @@
+ 	std::vector<uint8_t> availableAfModes = {
+ 		ANDROID_CONTROL_AF_MODE_OFF,
+ 	};
+-	if (controlsInfo.count(&controls::AfMode))
++	if (controlsInfo.count(&controls::AfMode)) {
+ 		availableAfModes.push_back(ANDROID_CONTROL_AF_MODE_AUTO);
++		if (controlsInfo.count(&controls::AfPause) &&
++		    controlsInfo.at(&controls::AfMode).max().get<int32_t>() >= controls::AfModeContinuous)
++			availableAfModes.push_back(ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE);
++	}
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_AF_AVAILABLE_MODES,
+ 				  availableAfModes);
+ 

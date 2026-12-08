@@ -1,0 +1,21 @@
+diff --git a/iptables/xshared.c b/iptables/xshared.c
+index 2f663f9..090bde5 100644
+--- a/iptables/xshared.c
++++ b/iptables/xshared.c
+@@ -260,10 +260,13 @@ static int xtables_lock(int wait)
+ 	int fd;
+ 
+ 	lock_file = getenv("XTABLES_LOCKFILE");
+-	if (lock_file == NULL || lock_file[0] == '\0')
++	if (lock_file == NULL || lock_file[0] == '\0') {
++		/* Android installs this lock on the read-only system partition. */
+ 		lock_file = XT_LOCK_NAME;
+-
+-	fd = open(lock_file, O_CREAT, 0600);
++		fd = open(lock_file, O_RDONLY);
++	} else {
++		fd = open(lock_file, O_CREAT, 0600);
++	}
+ 	if (fd < 0) {
+ 		fprintf(stderr, "Fatal: can't open lock file %s: %s\n",
+ 			lock_file, strerror(errno));

@@ -1,0 +1,133 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -9,6 +9,7 @@
+ #include "osprey_crop.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cmath>
+ #include <cstdlib>
+ #include <iterator>
+@@ -2183,6 +2184,8 @@
+ 
+ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlList *controls)
+ {
++ const auto phaseStart=std::chrono::steady_clock::now();
++ auto phase=[&](const char *name){LOG(SimplePipeline, Info) << "OspreyPhase start " << name << " us=" << std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-phaseStart).count();};
+ 	SimpleCameraData *data = cameraData(camera);
+     data->flashSequence_ = UINT32_MAX;
+     data->flashStart_ = 0;
+@@ -2241,6 +2244,7 @@
+ 		return ret;
+ 	}
+ 
++ phase("allocated");
+ 	video->bufferReady.connect(data, &SimpleCameraData::imageBufferReady);
+ 
+ 	data->delayedCtrls_->reset();
+@@ -2260,11 +2264,13 @@
+ 	data->focusCaptureValidAfter_ = 0;
+ 	data->stopping_ = false;
+ 
++ phase("before-stream");
+ 	ret = video->streamOn();
+ 	if (ret < 0) {
+ 		stop(camera);
+ 		return ret;
+ 	}
++ phase("streamed");
+ 
+ 
+ 	if (data->useConversion_) {
+@@ -2287,6 +2293,7 @@
+ 	}
+ 
+ 
++ phase("isp-and-queued");
+ 	const bool restoreFocus = data->focusState_ == controls::AfStateFocused;
+ 	data->focusWindow_ = {};
+ 	if (!restoreFocus) {
+@@ -2334,6 +2341,7 @@
+         }
+     }
+ 
++ phase("ready");
+ 	return 0;
+ }
+ 
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -12,6 +12,7 @@
+ #include "debayer_cpu.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #if defined(__ARM_NEON)
+ #include <arm_neon.h>
+ #endif
+@@ -1271,6 +1272,7 @@
+ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, const DebayerParams &params)
+ {
+ 	bench_.startFrame();
++ const auto phaseStart=std::chrono::steady_clock::now();
+ 
+ 	std::vector<DmaSyncer> dmaSyncers;
+ 
+@@ -1288,6 +1290,7 @@
+ 	auto complete = utils::scope_exit{ [&]() {
+ 		dmaSyncers.clear();
+ 		bench_.finishFrame();
++ if (window_.width*window_.height>4000000) LOG(Debayer,Info) << "OspreyPhase ISP " << window_ << " us=" << std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-phaseStart).count();
+ 		stats_->finishFrame(frame, 0, metadata.status != FrameMetadata::FrameError);
+ 		outputBufferReady.emit(output);
+ 		inputBufferReady.emit(input);
+--- a/src/android/jpeg/post_processor_jpeg.cpp
++++ b/src/android/jpeg/post_processor_jpeg.cpp
+@@ -125,6 +125,7 @@
+ void PostProcessorJpeg::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
+ {
+ 	ASSERT(encoder_);
++ const auto phaseStart=std::chrono::steady_clock::now();
+ 
+ 	const FrameBuffer &source = *streamBuffer->srcBuffer;
+ 	std::vector<DmaSyncer> sourceSync;
+@@ -257,7 +258,9 @@
+ 	const uint8_t quality = ret ? *entry.data.u8 : 95;
+ 	resultMetadata->addEntry(ANDROID_JPEG_QUALITY, quality);
+ 
++ const auto encodeStart=std::chrono::steady_clock::now();
+ 	int jpeg_size = encoder_->encode(streamBuffer, exif.data(), quality);
++ LOG(JPEG,Info) << "OspreyPhase JPEG metadata-us=" << std::chrono::duration_cast<std::chrono::microseconds>(encodeStart-phaseStart).count() << " encode-us=" << std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-encodeStart).count();
+ 	// Finish CPU reads before completion returns the source buffer for reuse.
+ 	sourceSync.clear();
+ 	const size_t capacity = destination->jpegBufferSize(cameraDevice_->maxJpegBufferSize());
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -10,6 +10,7 @@
+ #include "camera_hal_manager.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <fstream>
+ #include <set>
+ #include <sys/mman.h>
+@@ -544,8 +545,11 @@
+  */
+ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ {
++ const auto phaseStart=std::chrono::steady_clock::now();
++ LOG(HAL,Info) << "OspreyPhase configure begin";
+ 	/* Before any configuration attempt, stop the camera. */
+ 	stop();
++ LOG(HAL,Info) << "OspreyPhase stop us=" << std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-phaseStart).count();
+ 
+ 	if (stream_list->num_streams == 0) {
+ 		LOG(HAL, Error) << "No streams in configuration";
+@@ -816,6 +820,7 @@
+ 		}
+ 	}
+ 
++ LOG(HAL,Info) << "OspreyPhase configured us=" << std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-phaseStart).count();
+ 	config_ = std::move(config);
+ 	return 0;
+ }

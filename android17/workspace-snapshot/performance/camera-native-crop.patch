@@ -1,0 +1,398 @@
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+index dc2f2b2..34ead42 100644
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -63,6 +63,7 @@ public:
+ 	strideAndFrameSize(const PixelFormat &outputFormat, const Size &size);
+ 	uint32_t preferredInputStride(const PixelFormat &inputFormat, const Size &size);
+ 
++	Rectangle inputCrop() const;
+ 	int configure(const StreamConfiguration &inputCfg,
+ 		      const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
+ 		      const ipa::softisp::IPAConfigInfo &configInfo,
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 0aa26ed..54199b2 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -6,6 +6,8 @@
+  * Pipeline handler for simple pipelines
+  */
+ 
++#include "osprey_crop.h"
++
+ #include <algorithm>
+ #include <iterator>
+ #include <list>
+@@ -211,7 +213,7 @@ class SimpleFrames
+ public:
+ 	void create(Request *request, bool metadataRequested);
+ 	void destroy(uint32_t frame);
+-	void clear();
++	void clear(PipelineHandler *pipe);
+ 
+ 	SimpleFrameInfo *find(uint32_t frame);
+ 
+@@ -231,9 +233,14 @@ void SimpleFrames::destroy(uint32_t frame)
+ 	frameInfo_.erase(frame);
+ }
+ 
+-void SimpleFrames::clear()
++void SimpleFrames::clear(PipelineHandler *pipe)
+ {
+-	frameInfo_.clear();
++    // Completed buffers can still be waiting for IPA metadata when the ISP stops.
++    while (!frameInfo_.empty()) {
++        Request *request = frameInfo_.begin()->second.request;
++        frameInfo_.erase(frameInfo_.begin());
++        pipe->cancelRequest(request);
++    }
+ }
+ 
+ SimpleFrameInfo *SimpleFrames::find(uint32_t frame)
+@@ -349,12 +356,19 @@ public:
+ 	std::unique_ptr<CameraSensor> sensor_;
+ 	V4L2VideoDevice *video_;
+ 	V4L2Subdevice *frameStartEmitter_;
++	Rectangle sensorCrop_;
+ 
+ 	std::vector<Configuration> configs_;
+ 	std::map<PixelFormat, std::vector<const Configuration *>> formats_;
+ 
+ 	std::unique_ptr<DelayedControls> delayedCtrls_;
+ 
++	unsigned int conversionBufferCount_ = 2;
++	bool stopping_ = true;
++	unsigned int captureDiagnosticFrames_ = 0;
++	unsigned int captureDiagnosticGaps_ = 0;
++	unsigned int captureDiagnosticNoRequest_ = 0;
++	unsigned int captureDiagnosticSequence_ = 0;
+ 	std::vector<std::unique_ptr<FrameBuffer>> conversionBuffers_;
+ 	struct RequestOutputs {
+ 		Request *request;
+@@ -376,6 +390,7 @@ public:
+ 	int focusState_ = controls::AfStateIdle;
+ 	int focusScanPosition_ = -1;
+ 	uint64_t focusValidAfter_ = 0;
++	uint64_t focusCaptureValidAfter_ = 0;
+     int focusStep_ = 64;
+     int focusEnd_ = 480;
+     bool focusSettling_ = false;
+@@ -414,7 +429,7 @@ public:
+ 	const Transform &combinedTransform() const { return combinedTransform_; }
+ 
+ private:
+-	static constexpr unsigned int kNumBuffersDefault = 4;
++	static constexpr unsigned int kNumBuffersDefault = 2;
+ 	static constexpr unsigned int kNumBuffersMax = 32;
+ 
+ 	/*
+@@ -457,7 +472,7 @@ protected:
+ 
+ private:
+ 	static constexpr unsigned int kMaxQueuedRequestsDevice = 4;
+-	static constexpr unsigned int kNumInternalBuffers = 4;
++	static constexpr unsigned int kNumInternalBuffers = 2;
+ 
+ 	struct EntityData {
+ 		std::unique_ptr<V4L2VideoDevice> video;
+@@ -952,6 +967,34 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 	 * \todo The sensor timestamp should be better estimated by connecting
+ 	 * to the V4L2Device::frameStart signal if the platform provides it.
+ 	 */
++	const unsigned int sequence = buffer->metadata().sequence;
++	if (captureDiagnosticFrames_ && sequence > captureDiagnosticSequence_ + 1)
++		captureDiagnosticGaps_ += sequence - captureDiagnosticSequence_ - 1;
++	captureDiagnosticSequence_ = sequence;
++	if (useConversion_ && conversionQueue_.empty())
++		++captureDiagnosticNoRequest_;
++	if (++captureDiagnosticFrames_ % 60 == 0)
++		LOG(SimplePipeline, Info) << "Capture cadence frames=" << captureDiagnosticFrames_
++			<< " sequence-gaps=" << captureDiagnosticGaps_
++			<< " no-request=" << captureDiagnosticNoRequest_;
++
++	// A still session powers the lens back on; queued raw frames may predate restoration.
++	if (useConversion_ && !rawStream_ && focusCaptureValidAfter_) {
++		timespec now;
++		clock_gettime(CLOCK_MONOTONIC, &now);
++		const uint64_t nowNs = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec;
++		if (buffer->metadata().timestamp < focusCaptureValidAfter_ &&
++		    nowNs < focusCaptureValidAfter_ + 2000000000ULL) {
++			video_->queueBuffer(buffer);
++			return;
++		}
++		if (buffer->metadata().timestamp < focusCaptureValidAfter_)
++			LOG(SimplePipeline, Warning) << "Stale sensor timestamp after lens settle";
++		LOG(SimplePipeline, Info) << "Osprey focus frame timestamp=" << buffer->metadata().timestamp
++		                          << " settled-after=" << focusCaptureValidAfter_;
++		focusCaptureValidAfter_ = 0;
++	}
++
+ 	Request *request = buffer->request();
+ 
+ 	if (useConversion_ && !conversionQueue_.empty()) {
+@@ -1076,9 +1119,9 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ void SimpleCameraData::clearIncompleteRequests()
+ {
+ 	while (!conversionQueue_.empty()) {
+-		pipe()->cancelRequest(conversionQueue_.front().request);
+ 		conversionQueue_.pop();
+ 	}
++	frameInfo_.clear(pipe());
+ }
+ 
+ void SimpleCameraData::tryCompleteRequest(Request *request)
+@@ -1106,7 +1149,7 @@ void SimpleCameraData::conversionInputDone(FrameBuffer *buffer)
+ 		Request *request = buffer->request();
+ 		if (pipe()->completeBuffer(request, buffer))
+ 			tryCompleteRequest(request);
+-	} else {
++	} else if (!stopping_) {
+ 		/* Queue the input buffer back for capture. */
+ 		video_->queueBuffer(buffer);
+ 	}
+@@ -1122,6 +1165,8 @@ void SimpleCameraData::addFocusControls()
+             int32_t(controls::draft::NoiseReductionModeFast),
+             int32_t(controls::draft::NoiseReductionModeHighQuality) };
+         map[&controls::draft::NoiseReductionMode] = ControlInfo(modes, int32_t(controls::draft::NoiseReductionModeFast));
++        const Size full = sensor_->resolution();
++        map[&controls::ScalerCrop] = ControlInfo(Rectangle(full / 4), Rectangle(full), Rectangle(full));
+     }
+     if (ospreyFlashAvailable(sensor_->id())) {
+         map[&controls::draft::OspreyFlashMode] = ControlInfo(0, 3, 0);
+@@ -1205,11 +1250,11 @@ void SimpleCameraData::focusBuffer(FrameBuffer *buffer)
+     unsigned int left = cfg.size.width / 4, top = cfg.size.height / 4;
+     unsigned int right = cfg.size.width * 3 / 4, bottom = cfg.size.height * 3 / 4;
+     if (focusWindow_.width && focusWindow_.height) {
+-        const Size full = sensor_->resolution();
+-        left = std::clamp<unsigned int>(focusWindow_.x * cfg.size.width / full.width, 2, cfg.size.width - 3);
+-        right = std::clamp<unsigned int>((focusWindow_.x + focusWindow_.width) * cfg.size.width / full.width, left + 1, cfg.size.width - 2);
+-        top = std::clamp<unsigned int>(focusWindow_.y * cfg.size.height / full.height, 2, cfg.size.height - 3);
+-        bottom = std::clamp<unsigned int>((focusWindow_.y + focusWindow_.height) * cfg.size.height / full.height, top + 1, cfg.size.height - 2);
++        const Rectangle crop = buffer->request()->_d()->metadata().get(controls::ScalerCrop).value_or(sensorCrop_);
++        left = std::clamp<int64_t>(int64_t(focusWindow_.x - crop.x) * cfg.size.width / crop.width, 2, cfg.size.width - 3);
++        right = std::clamp<int64_t>((int64_t(focusWindow_.x) + focusWindow_.width - crop.x) * cfg.size.width / crop.width, left + 1, cfg.size.width - 2);
++        top = std::clamp<int64_t>(int64_t(focusWindow_.y - crop.y) * cfg.size.height / crop.height, 2, cfg.size.height - 3);
++        bottom = std::clamp<int64_t>((int64_t(focusWindow_.y) + focusWindow_.height - crop.y) * cfg.size.height / crop.height, top + 1, cfg.size.height - 2);
+     }
+     for (unsigned int row = top; row < bottom; row += 8) {
+         for (unsigned int col = left; col < right; col += 8) {
+@@ -1849,7 +1894,10 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 	inputCfg.pixelFormat = videoFormat.toPixelFormat();
+ 	inputCfg.size = pipeConfig->captureSize;
+ 	inputCfg.stride = captureFormat.planes[0].bpl;
+-	inputCfg.bufferCount = data->swIsp_ ? 2 : kNumInternalBuffers;
++	/* Supply both ping-pong slots while processing preview; bound full-resolution RAM. */
++	data->conversionBufferCount_ = data->swIsp_ &&
++		inputCfg.size.width * inputCfg.size.height <= 8000000 ? 4 : kNumInternalBuffers;
++	inputCfg.bufferCount = data->conversionBufferCount_;
+ 
+ 	if (data->converter_) {
+ 		return data->converter_->configure(inputCfg, outputCfgs);
+@@ -1860,8 +1908,17 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 			return ret;
+ 		configInfo.sensorControls = data->sensor_->controls();
+ 		ret = data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
+-		if (!ret)
++		if (!ret) {
++			const Rectangle window = data->swIsp_->inputCrop();
++			const Rectangle analogue = configInfo.sensorInfo.analogCrop;
++			data->sensorCrop_ = Rectangle(
++				analogue.x + uint64_t(window.x) * analogue.width / inputCfg.size.width,
++				analogue.y + uint64_t(window.y) * analogue.height / inputCfg.size.height,
++				uint64_t(window.width) * analogue.width / inputCfg.size.width,
++				uint64_t(window.height) * analogue.height / inputCfg.size.height);
++			LOG(SimplePipeline, Info) << "Osprey visible sensor crop=" << data->sensorCrop_;
+ 			data->addFocusControls();
++		}
+ 		return ret;
+ 	}
+ }
+@@ -1908,7 +1965,7 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 		 * When using the converter allocate a fixed number of internal
+ 		 * buffers.
+ 		 */
+-		ret = video->allocateBuffers(data->swIsp_ ? 2 : kNumInternalBuffers,
++		ret = video->allocateBuffers(data->conversionBufferCount_,
+ 					     &data->conversionBuffers_);
+ 	} else {
+ 		/*
+@@ -1936,6 +1993,12 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 						      &DelayedControls::applyControls);
+ 	}
+ 
++	data->captureDiagnosticFrames_ = 0;
++	data->captureDiagnosticGaps_ = 0;
++	data->captureDiagnosticNoRequest_ = 0;
++	data->focusCaptureValidAfter_ = 0;
++	data->stopping_ = false;
++
+ 	ret = video->streamOn();
+ 	if (ret < 0) {
+ 		stop(camera);
+@@ -1962,13 +2025,24 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 				video->queueBuffer(buffer.get());
+ 	}
+ 
++
++	const bool restoreFocus = data->focusState_ == controls::AfStateFocused;
+ 	data->focusWindow_ = {};
+ 	data->focusMode_ = controls::AfModeAuto;
+ 	data->focusState_ = controls::AfStateIdle;
+ 	data->focusScanPosition_ = -1;
+     if (data->sensor_->model() == "s5k3m2" && data->sensor_->focusLens()) {
+         if (!data->sensor_->focusLens()->init() &&
+-            !data->sensor_->focusLens()->setFocusPosition(0)) {
++            !data->sensor_->focusLens()->setFocusPosition(restoreFocus ? data->focusBestPosition_ : 0)) {
++            if (restoreFocus) {
++                data->focusState_ = controls::AfStateFocused;
++                timespec now;
++                clock_gettime(CLOCK_MONOTONIC, &now);
++                data->focusCaptureValidAfter_ = uint64_t(now.tv_sec) * 1000000000ULL +
++                                               now.tv_nsec + 150000000ULL;
++                LOG(SimplePipeline, Info) << "Osprey restored focus "
++                                          << data->focusBestPosition_;
++            } else {
+             data->focusScanPosition_ = 0;
+             data->focusBestPosition_ = 0;
+             data->focusBestScore_ = -1;
+@@ -1979,6 +2053,7 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+             clock_gettime(CLOCK_MONOTONIC, &now);
+             data->focusValidAfter_ = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec + 1000000000ULL;
+             data->focusState_ = controls::AfStateScanning;
++            }
+         }
+     }
+ 
+@@ -1997,6 +2072,12 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ 							 &DelayedControls::applyControls);
+ 	}
+ 
++	// ISP completion during shutdown must not restart the capture queue.
++	data->stopping_ = true;
++	// Stop raw capture before draining ISP workers and returning request buffers.
++	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
++	video->streamOff();
++
+ 	if (data->useConversion_) {
+ 		if (data->converter_)
+ 			data->converter_->stop();
+@@ -2007,12 +2088,8 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ 	if (data->sensor_->model() == "s5k3m2" && data->sensor_->focusLens()) {
+ 		data->sensor_->focusLens()->close();
+ 	}
+-	video->streamOff();
+ 	video->releaseBuffers();
+ 
+-	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
+-
+-	data->frameInfo_.clear();
+ 	data->clearIncompleteRequests();
+ 	data->conversionBuffers_.clear();
+ 
+@@ -2023,6 +2100,21 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
+ 	data->focusControls(request->controls());
++	if (data->swIsp_ && (data->sensor_->model() == "s5k3m2" || data->sensor_->model() == "s5k5e2")) {
++		const Size full = data->sensor_->resolution();
++		const Rectangle requestedCrop = request->controls().get(controls::ScalerCrop).value_or(Rectangle(full));
++		Rectangle applied;
++		const Size output = data->streams_[0].configuration().size;
++		const Rectangle scaled = mapOspreyCrop(requestedCrop, full, data->sensorCrop_, output, applied);
++		if (!scaled.width || !scaled.height)
++			return -EINVAL;
++		request->_d()->metadata().set(controls::ScalerCrop, applied);
++		request->controls().set(controls::ScalerCrop, scaled);
++		if (output.width * output.height > 8000000)
++			LOG(SimplePipeline, Info) << "Photo crop sensor=" << full
++				<< " requested=" << requestedCrop << " active=" << applied
++				<< " output=" << output << " scaled=" << scaled;
++	}
+ 	int ret;
+ 
+ 	std::map<const Stream *, FrameBuffer *> buffers;
+diff --git a/src/libcamera/software_isp/debayer.h b/src/libcamera/software_isp/debayer.h
+index 5568522..35cb83a 100644
+--- a/src/libcamera/software_isp/debayer.h
++++ b/src/libcamera/software_isp/debayer.h
+@@ -38,6 +38,7 @@ public:
+ 	Debayer(const CameraManager &cm);
+ 	virtual ~Debayer() = 0;
+ 
++	virtual Rectangle inputCrop() const = 0;
+ 	virtual int configure(const StreamConfiguration &inputCfg,
+ 			      const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
+ 			      bool ccmEnabled) = 0;
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index 90c10f8..39aa063 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -38,6 +38,7 @@ public:
+ 	int configure(const StreamConfiguration &inputCfg,
+ 		      const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
+ 		      bool ccmEnabled) override;
++	Rectangle inputCrop() const override { return window_; }
+ 	Size patternSize(PixelFormat inputFormat) override;
+ 	std::vector<PixelFormat> formats(PixelFormat input) override;
+ 	std::tuple<unsigned int, unsigned int>
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 721edf2..8cbf28f 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -284,6 +284,11 @@ uint32_t SoftwareIsp::preferredInputStride(const PixelFormat &inputFormat, const
+  * \param[out] ipaControls The IPA controls to update
+  * \return 0 on success, a negative errno on failure
+  */
++Rectangle SoftwareIsp::inputCrop() const
++{
++	return debayer_->inputCrop();
++}
++
+ int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
+ 			   const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
+ 			   const ipa::softisp::IPAConfigInfo &configInfo,
+diff --git a/src/libcamera/pipeline/simple/osprey_crop.h b/src/libcamera/pipeline/simple/osprey_crop.h
+new file mode 100644
+index 0000000..a6325a8
+--- /dev/null
++++ b/src/libcamera/pipeline/simple/osprey_crop.h
+@@ -0,0 +1,39 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#pragma once
++#include <algorithm>
++#include <cstdint>
++#include <libcamera/geometry.h>
++
++namespace libcamera {
++inline Rectangle mapOspreyCrop(Rectangle requested, Size full, Rectangle visible,
++                              Size output, Rectangle &applied)
++{
++    applied = {};
++    if (!full.width || !full.height || !visible.width || !visible.height ||
++        output.width < 2 || output.height < 2)
++        return {};
++    unsigned int width = std::clamp(requested.width, std::max(1U, full.width / 4), full.width);
++    unsigned int height = std::clamp(requested.height, std::max(1U, full.height / 4), full.height);
++    if (uint64_t(width) * output.height > uint64_t(height) * output.width)
++        width = uint64_t(height) * output.width / output.height;
++    else
++        height = uint64_t(width) * output.height / output.width;
++    const int left = std::max(int((full.width - width) / 2), visible.x);
++    const int top = std::max(int((full.height - height) / 2), visible.y);
++    const int right = std::min(int((full.width + width) / 2), visible.x + int(visible.width));
++    const int bottom = std::min(int((full.height + height) / 2), visible.y + int(visible.height));
++    if (right <= left || bottom <= top)
++        return {};
++    Rectangle scaled((uint64_t(left - visible.x) * output.width / visible.width) & ~1U,
++                     (uint64_t(top - visible.y) * output.height / visible.height) & ~1U,
++                     (uint64_t(right - left) * output.width / visible.width) & ~1U,
++                     (uint64_t(bottom - top) * output.height / visible.height) & ~1U);
++    if (!scaled.width || !scaled.height)
++        return {};
++    applied = Rectangle(visible.x + uint64_t(scaled.x) * visible.width / output.width,
++                        visible.y + uint64_t(scaled.y) * visible.height / output.height,
++                        uint64_t(scaled.width) * visible.width / output.width,
++                        uint64_t(scaled.height) * visible.height / output.height);
++    return scaled;
++}
++} /* namespace libcamera */

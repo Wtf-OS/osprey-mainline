@@ -1,0 +1,42 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -1309,8 +1309,9 @@
+         output->request()->controls().get(controls::ScalerCrop).value_or(uncropped) : uncropped;
+     const size_t directYSize = size_t(nv12Stride_) * window_.height;
+     const size_t directUvSize = size_t(nv12Stride_) * ((window_.height + 1) / 2);
+-    const bool directCachedOutput = nv12Output_ && !raw64Scratch_ &&
+-        uint64_t(window_.width) * window_.height <= 2073600 &&
++    const bool directCachedOutput = nv12Output_ &&
++        ((!raw64Scratch_ && uint64_t(window_.width) * window_.height <= 2073600) ||
++         (raw64Client_ && output->planes().size() == 2 && output->planes()[0].offset == 0)) &&
+         requestedCrop == uncropped && output->_d()->isCpuCached() &&
+         output->planes().size() == 2 &&
+         output->planes()[0].fd == output->planes()[1].fd &&
+@@ -1342,7 +1343,7 @@
+ 		useRaw64 = rawabi::valid(rawRequest, input->planes()[0].length, nv12Pixels_.size());
+ 	}
+ 	std::optional<DmaSyncer> scratchSync;
+-	if (raw64Scratch_ && !useRaw64)
++	if (raw64Scratch_ && !useRaw64 && !directCachedOutput)
+ 		scratchSync.emplace(raw64Scratch_->planes()[0].fd);
+ 	raw64StatsOnly_ = useRaw64;
+ 	auto cpuProcess = [&]() {
+@@ -1368,12 +1369,16 @@
+ 	};
+ 	int conversionResult = cpuProcess();
+ 	if (useRaw64) {
+-		const int fds[]{ input->planes()[0].fd.get(), raw64Scratch_->planes()[0].fd.get() };
++        // Only the validated contiguous cached output can replace the scratch buffer.
++        const int outputFd = directCachedOutput ? output->planes()[0].fd.get() :
++                                                 raw64Scratch_->planes()[0].fd.get();
++        const int fds[]{ input->planes()[0].fd.get(), outputFd };
+ 		rawabi::Reply reply;
+ 		const auto result = raw64Client_->render(rawRequest, fds, 2000, &reply);
+ 		if (!result.quiescent)
+ 			LOG(Debayer, Fatal) << "RAW64 still owns frame buffers after timeout; refusing buffer reuse";
+-		scratchSync.emplace(raw64Scratch_->planes()[0].fd);
++		if (!directCachedOutput)
++			scratchSync.emplace(raw64Scratch_->planes()[0].fd);
+ 		if (result.status) {
+ 			LOG(Debayer, Warning) << "RAW64 disabled for stream: " << result.status;
+ 			raw64Client_.reset();

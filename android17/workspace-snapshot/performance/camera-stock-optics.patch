@@ -1,0 +1,95 @@
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -872,6 +872,7 @@
+ 		ANDROID_JPEG_THUMBNAIL_QUALITY,
+ 		ANDROID_JPEG_THUMBNAIL_SIZE,
+ 		ANDROID_LENS_APERTURE,
++		ANDROID_LENS_FOCAL_LENGTH,
+ 		ANDROID_LENS_OPTICAL_STABILIZATION_MODE,
+ 		ANDROID_NOISE_REDUCTION_MODE,
+ 		ANDROID_SCALER_CROP_REGION,
+@@ -1262,9 +1263,18 @@
+ 				  flashAvailable);
+ 
+ 	/* Lens static metadata. */
+-	std::vector<float> lensApertures = {
+-		2.53 / 100,
+-	};
++	float lensAperture = 2.53 / 100;
++	float lensFocalLength = 1.0;
++	const auto sensorModel = properties.get(properties::Model);
++	// Optics from the osprey stock sensor libraries' default_lens_info records.
++	if (sensorModel == "s5k3m2") {
++		lensAperture = 2.0;
++		lensFocalLength = 3.64;
++	} else if (sensorModel == "s5k5e2") {
++		lensAperture = 2.2;
++		lensFocalLength = 2.471;
++	}
++	std::vector<float> lensApertures = { lensAperture };
+ 	staticMetadata_->addEntry(ANDROID_LENS_INFO_AVAILABLE_APERTURES,
+ 				  lensApertures);
+ 
+@@ -1283,9 +1293,7 @@
+ 	}
+ 	staticMetadata_->addEntry(ANDROID_LENS_FACING, lensFacing);
+ 
+-	std::vector<float> lensFocalLengths = {
+-		1,
+-	};
++	std::vector<float> lensFocalLengths = { lensFocalLength };
+ 	staticMetadata_->addEntry(ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS,
+ 				  lensFocalLengths);
+ 
+@@ -1618,8 +1626,10 @@
+ 	uint8_t controlMode = ANDROID_CONTROL_MODE_AUTO;
+ 	requestTemplate->addEntry(ANDROID_CONTROL_MODE, controlMode);
+ 
+-	float lensAperture = 2.53 / 100;
+-	requestTemplate->addEntry(ANDROID_LENS_APERTURE, lensAperture);
++	if (staticMetadata_->getEntry(ANDROID_LENS_INFO_AVAILABLE_APERTURES, &entry) && entry.count)
++		requestTemplate->addEntry(ANDROID_LENS_APERTURE, entry.data.f, 1);
++	if (staticMetadata_->getEntry(ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS, &entry) && entry.count)
++		requestTemplate->addEntry(ANDROID_LENS_FOCAL_LENGTH, entry.data.f, 1);
+ 
+ 	uint8_t opticalStabilization = ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF;
+ 	requestTemplate->addEntry(ANDROID_LENS_OPTICAL_STABILIZATION_MODE,
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -1676,11 +1676,11 @@
+             ANDROID_FLASH_STATE_FIRED : ANDROID_FLASH_STATE_READY) : ANDROID_FLASH_STATE_UNAVAILABLE;
+ 	resultMetadata->addEntry(ANDROID_FLASH_STATE, value);
+ 
+-	if (settings.getEntry(ANDROID_LENS_APERTURE, &entry))
++	// Both osprey lenses have fixed optics: report capabilities, not requested values.
++	if (capabilities_.staticMetadata()->getEntry(ANDROID_LENS_INFO_AVAILABLE_APERTURES, &entry) && entry.count)
+ 		resultMetadata->addEntry(ANDROID_LENS_APERTURE, entry.data.f, 1);
+-
+-	float focal_length = 1.0;
+-	resultMetadata->addEntry(ANDROID_LENS_FOCAL_LENGTH, focal_length);
++	if (capabilities_.staticMetadata()->getEntry(ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS, &entry) && entry.count)
++		resultMetadata->addEntry(ANDROID_LENS_FOCAL_LENGTH, entry.data.f, 1);
+ 
+ 	value = ANDROID_LENS_STATE_STATIONARY;
+ 	resultMetadata->addEntry(ANDROID_LENS_STATE, value);
+--- a/src/android/jpeg/post_processor_jpeg.cpp
++++ b/src/android/jpeg/post_processor_jpeg.cpp
+@@ -160,7 +160,7 @@
+ 
+ 	ret = resultMetadata->getEntry(ANDROID_SENSOR_EXPOSURE_TIME, &entry);
+ 	exif.setExposureTime(ret ? *entry.data.i64 : 0);
+-	ret = requestMetadata.getEntry(ANDROID_LENS_APERTURE, &entry);
++	ret = resultMetadata->getEntry(ANDROID_LENS_APERTURE, &entry);
+ 	if (ret)
+ 		exif.setAperture(*entry.data.f);
+ 
+@@ -196,7 +196,8 @@
+ 	exif.setFlash(static_cast<Exif::Flash>(flash));
+ 	exif.setWhiteBalance(Exif::WhiteBalance::Auto);
+ 
+-	exif.setFocalLength(1.0);
++	if (resultMetadata->getEntry(ANDROID_LENS_FOCAL_LENGTH, &entry) && entry.count)
++		exif.setFocalLength(*entry.data.f);
+ 
+ 	ret = requestMetadata.getEntry(ANDROID_JPEG_GPS_TIMESTAMP, &entry);
+ 	if (ret) {

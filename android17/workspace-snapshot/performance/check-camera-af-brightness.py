@@ -1,0 +1,11 @@
+from pathlib import Path
+import subprocess
+perf=Path(__file__).resolve().parent
+s=Path('/home/debian/osprey-port/libcamera-osprey/src/libcamera/pipeline/simple/simple.cpp').read_text()
+guard=(perf/'camera-af-brightness-guard.inc').read_text();assert s.count(guard)==1
+code='#include <algorithm>\n#include <cmath>\n#include <cassert>\n#include <cstdint>\n#include <sstream>\n#include <cstdio>\n#define LOG(a,b) std::ostringstream()\nnamespace controls {enum {AfStateScanning, AfStateFailed};}\nstruct Scan {\n int focusStep_=64,focusScanPosition_=0,focusState_=controls::AfStateScanning;\n double focusBestScore_=-1,focusBrightnessMean_=0;\n unsigned focusBrightnessSamples_=0;\n uint64_t focusBrightnessDeadline_=0;\n int accepted=0;\n void frame(double light,uint64_t nowNs) {\n unsigned count=1;\n' + guard + '\n ++accepted;\n }\n};\nint main(){\n {Scan s;for (int i=0;i<5;i++)s.frame(16,100000000ULL*(i+1));assert(s.accepted==0);s.frame(16,2200000000ULL);assert(s.focusState_==controls::AfStateFailed && s.focusScanPosition_==-1);}\n {Scan s;s.frame(16,100000000);s.frame(18.2475,200000000);s.frame(46.59,300000000);assert(!s.accepted);s.frame(46.3639,400000000);s.frame(46.5433,500000000);assert(!s.accepted);s.frame(45.9744,600000000);assert(s.accepted==1);}\n {Scan s;s.frame(40,100000000);s.frame(41,200000000);s.frame(60,300000000);assert(s.focusBrightnessSamples_==0);s.frame(60,400000000);s.frame(61,500000000);assert(!s.accepted);s.frame(60,600000000);assert(s.accepted==1);}\n {Scan s;s.focusStep_=16;s.frame(16,100000000);assert(s.accepted==1);}\n {Scan s;s.focusScanPosition_=64;s.frame(16,100000000);assert(s.accepted==1);}\n {Scan s;s.focusBestScore_=0.1;s.frame(16,100000000);assert(s.accepted==1);}\n puts("Production AF brightness guard: black timeout, recorded startup sequence, convergence reset and scan bypass cases passed");\n}\n'
+p=Path('/tmp/check-camera-af-brightness.cpp');p.write_text(code)
+subprocess.run(['c++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(p),'-o','/tmp/check-camera-af-brightness'],check=True)
+subprocess.run(['/tmp/check-camera-af-brightness'],check=True)
+import runpy
+runpy.run_path(str(perf/'check-camera-local-af.py'),run_name='__main__')

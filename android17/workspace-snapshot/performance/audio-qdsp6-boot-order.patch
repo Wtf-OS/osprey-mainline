@@ -1,0 +1,12 @@
+--- a/mainline-modem/osprey-modem.rc
++++ b/mainline-modem/osprey-modem.rc
+@@ -11,6 +11,9 @@
+     exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/qcom_q6v5.ko
+     exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/qcom_q6v5_mss.ko
+     exec u:r:vendor_modprobe:s0 root root -- /vendor/bin/insmod /vendor/lib/modules/rpmsg_wwan_ctrl.ko
++    # QDSP6 must register the PCM card before AudioPolicy opens primary audio.
++    start vendor.osprey-modem
++    wait /sys/class/sound/controlC0 15
+ 
+ service vendor.osprey-modem /vendor/bin/osprey-rmtfs -r -P -o /data/vendor/osprey-modem/efs -s
+     class late_start

@@ -1,0 +1,22 @@
+--- a/src/com/android/camera/CaptureModule.java
++++ b/src/com/android/camera/CaptureModule.java
+@@ -422,8 +422,17 @@
+         }
+         mOneCameraManager.setAvailabilityCallback(this, mCameraHandler);
+         mDisplayRotation = CameraUtil.getDisplayRotation(activity);
+-        mCameraFacing = getFacingFromCameraId(
+-              mSettingsManager.getInteger(mAppController.getModuleScope(), Keys.KEY_CAMERA_ID));
++        final int initialCameraId = mSettingsManager.getInteger(
++                mAppController.getModuleScope(), Keys.KEY_CAMERA_ID);
++        // The provider may still be publishing cameras after a service restart.
++        if (initialCameraId < 0 || initialCameraId >=
++                mAppController.getCameraProvider().getNumberOfCameras()) {
++            Log.w(TAG, "Selected camera is not available: " + initialCameraId);
++            mShowErrorAndFinish = true;
++            mAppController.getFatalErrorHandler().onGenericCameraAccessFailure();
++            return;
++        }
++        mCameraFacing = getFacingFromCameraId(initialCameraId);
+         mShowErrorAndFinish = !updateCameraCharacteristics();
+         if (mShowErrorAndFinish) {
+             return;

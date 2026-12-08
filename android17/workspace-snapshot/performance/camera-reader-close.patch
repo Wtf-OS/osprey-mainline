@@ -1,0 +1,78 @@
+--- a/src/com/android/camera/one/v2/OneCameraImpl.java
++++ b/src/com/android/camera/one/v2/OneCameraImpl.java
+@@ -233,6 +233,7 @@
+                 @Override
+                 public void onCaptureBufferLost(CameraCaptureSession session, CaptureRequest request,
+                         Surface target, long frameNumber) {
++                    if (mIsClosed) return;
+                     if (target == mCaptureImageReader.getSurface()) failCapture(request);
+                 }
+ 
+@@ -248,6 +249,7 @@
+                 @Override
+                 public void onCaptureCompleted(CameraCaptureSession session,
+                         CaptureRequest request, TotalCaptureResult result) {
++                    if (mIsClosed) return;
+                     if (request == mAfCaptureRequest) mAfCaptureFrameNumber = result.getFrameNumber();
+                     autofocusStateChangeDispatcher(result);
+                     // This checks for a HAL implementation error where
+@@ -290,6 +292,7 @@
+     /** Handler of the {@link #mCameraThread}. */
+     private final Handler mCameraHandler;
+     private void failCapture(CaptureRequest request) {
++        if (mIsClosed) return;
+         if (request.getTag() != RequestTag.CAPTURE) return;
+         InFlightCapture capture;
+         synchronized (mCaptureQueue) {
+@@ -614,8 +617,15 @@
+         }
+         mIsClosed = true;
+         cancelAfCaptureWait();
+-        mCameraThread.quitSafely();
+         mDevice.close();
++        // Run after image callbacks finish copying; close invalidates their ByteBuffers.
++        mCameraHandler.post(() -> {
++            mCaptureImageReader.close();
++            synchronized (mCaptureQueue) {
++                mCaptureQueue.clear();
++            }
++            mCameraThread.quitSafely();
++        });
+     }
+ 
+     public Size[] getSupportedPreviewSizes() {
+@@ -640,10 +650,8 @@
+     }
+ 
+     private void saveJpegPicture(byte[] jpegData, final PhotoCaptureParameters captureParams,
+-            CaptureSession session, CaptureResult result) {
++            CaptureSession session, CaptureResult result, int width, int height) {
+         int heading = captureParams.heading;
+-        int width = mCaptureImageReader.getWidth();
+-        int height = mCaptureImageReader.getHeight();
+         int rotation = CameraUtil.getJpegRotation(captureParams.orientation, mCharacteristics);
+         final long saveStarted = SystemClock.uptimeMillis();
+         ExifInterface exif = null;
+@@ -870,6 +878,7 @@
+      * </ol>
+      */
+     private void autofocusStateChangeDispatcher(CaptureResult result) {
++        if (mIsClosed) return;
+         if (result.getFrameNumber() < mLastControlAfStateFrameNumber ||
+                 result.get(CaptureResult.CONTROL_AF_STATE) == null) {
+             return;
+@@ -1003,11 +1012,13 @@
+             // Since this is not an HDR+ session, we will just save the
+             // result.
+             // The JPEG-only session has one completed request and no repeating stream.
++            int width = mCaptureImageReader.getWidth();
++            int height = mCaptureImageReader.getHeight();
+             byte[] imageBytes = acquireJpegBytesAndClose(capture.image);
+             // Placeholder persistence performs synchronous IO; keep it off the camera handler.
+             AsyncTask.SERIAL_EXECUTOR.execute(() ->
+                     saveJpegPicture(imageBytes, capture.parameters, capture.session,
+-                            capture.totalCaptureResult));
++                            capture.totalCaptureResult, width, height));
+         }
+         restorePreview();
+         capture.parameters.callback.onPictureTaken(capture.session);

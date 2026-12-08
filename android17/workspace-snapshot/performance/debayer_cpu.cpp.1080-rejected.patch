@@ -1,0 +1,26 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -823,9 +823,10 @@
+ 
+ 	raw64Pattern_ = -1;
+ #if defined(__arm__)
+-	// shortcut: only validated full-height RAW10 photos; extend after live preview/front parity checks.
++	// shortcut: full-height RAW10 photos and 1080p; extend after preview/front parity checks.
+ 	if (!ccmEnabled && colourBoost_ && window_.y == 0 && !(window_.width & 7) &&
+-	    window_.width * window_.height > 8000000 &&
++	    (window_.width * window_.height > 8000000 ||
++	     (window_.width == 1920 && window_.height == 1080)) &&
+ 	    access("/vendor/bin/libcamera/raw64_worker", X_OK) == 0) {
+ 		if (debayer0_ == &DebayerCpu::debayer10P_BGBG_BGR888<true, false>) raw64Pattern_ = 0;
+ 		if (debayer0_ == &DebayerCpu::debayer10P_GRGR_BGR888<true, false>) raw64Pattern_ = 1;
+@@ -1357,7 +1358,9 @@
+ 			stats_->startFrame(frame);
+ 			conversionResult = cpuProcess();
+ 		} else {
+-			LOG(Debayer, Info) << "RAW64 photo frame=" << frame << " workerUs=" << reply.workerTimeLow;
++            if (window_.width * window_.height > 8000000 || frame % 60 == 0)
++                LOG(Debayer, Info) << (window_.width * window_.height > 8000000 ?
++                    "RAW64 photo frame=" : "RAW64 video frame=") << frame << " workerUs=" << reply.workerTimeLow;
+ 		}
+ 	}
+ 

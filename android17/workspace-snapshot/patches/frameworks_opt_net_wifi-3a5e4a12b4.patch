@@ -1,0 +1,38 @@
+From 3a5e4a12b423cbfd4a83d1cb78b7fc67bb288fb8 Mon Sep 17 00:00:00 2001
+From: MrBoombastic <contact@amroz.xyz>
+Date: Fri, 9 Oct 2026 02:20:38 +0200
+Subject: [PATCH] fix(mainline): skip wcn36xx firmware mode switching
+
+Change-Id: I0e97a43d981eecb0833382e2dd4a12330654e447
+---
+ libwifi_hal/wifi_hal_common.cpp | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/libwifi_hal/wifi_hal_common.cpp b/libwifi_hal/wifi_hal_common.cpp
+index 5c956f2ff..3d61cae32 100644
+--- a/libwifi_hal/wifi_hal_common.cpp
++++ b/libwifi_hal/wifi_hal_common.cpp
+@@ -239,7 +239,20 @@ int wifi_unload_driver() {
+ #endif
+ }
+ 
++// wcn36xx uses one firmware image for STA/AP/P2P. Detect the active
++// interface driver, so the downstream wlan firmware switch remains intact.
++static bool uses_wcn36xx() {
++  char driver[256];
++  ssize_t len = readlink("/sys/class/net/wlan0/device/driver", driver,
++                         sizeof(driver) - 1);
++  if (len <= 0 || len == sizeof(driver) - 1) return false;
++  driver[len] = '\0';
++  const char *name = strrchr(driver, '/');
++  return name != nullptr && strcmp(name + 1, "wcn36xx") == 0;
++}
++
+ const char *wifi_get_fw_path(int fw_type) {
++  if (uses_wcn36xx()) return nullptr;
+   switch (fw_type) {
+     case WIFI_GET_FW_PATH_STA:
+       return WIFI_DRIVER_FW_PATH_STA;
+-- 
+2.47.3
+

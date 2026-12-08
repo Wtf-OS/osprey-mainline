@@ -1,0 +1,72 @@
+--- a/src/com/android/camera/Storage.java
++++ b/src/com/android/camera/Storage.java
+@@ -132,7 +132,10 @@
+ 
+         if (data.length == 0) return null;
+         ContentValues values = getContentValuesForData(title, date, location, mimeType, true);
++        final long insertStarted = android.os.SystemClock.uptimeMillis();
+         Uri uri = resolver.insert(Media.EXTERNAL_CONTENT_URI, values);
++        Log.i(TAG, "OspreySaveStages insert_ms=" +
++                (android.os.SystemClock.uptimeMillis() - insertStarted) + " uri=" + uri);
+         if (uri == null) throw new IOException("Could not create image in MediaStore");
+         try {
+             writeJpeg(uri, exif, data, width, height, orientation, resolver);
+@@ -187,18 +190,29 @@
+ 
+     private void writeJpeg(Uri uri, ExifInterface exif, byte[] jpeg, int width,
+             int height, int orientation, ContentResolver resolver) throws IOException {
++        final long started = android.os.SystemClock.uptimeMillis();
++        long opened = started, written = started;
+         // Preserve the encoded image instead of decoding and recompressing it.
+         try (OutputStream os = resolver.openOutputStream(uri, "w")) {
+             if (os == null) throw new IOException("Could not open image output");
++            opened = android.os.SystemClock.uptimeMillis();
+             if (exif != null) exif.writeExif(jpeg, os);
+             else os.write(jpeg);
+-        }
++            written = android.os.SystemClock.uptimeMillis();
++        }
++        final long closed = android.os.SystemClock.uptimeMillis();
+         ContentValues values = new ContentValues();
+         values.put(Media.WIDTH, width);
+         values.put(Media.HEIGHT, height);
+         values.put(Media.ORIENTATION, orientation);
+         values.put(Media.IS_PENDING, 0);
+-        resolver.update(uri, values, null, null);
++        final long publishStarted = android.os.SystemClock.uptimeMillis();
++        final int rows = resolver.update(uri, values, null, null);
++        final long published = android.os.SystemClock.uptimeMillis();
++        Log.i(TAG, "OspreySaveStages uri=" + uri + " open_ms=" + (opened - started)
++                + " write_ms=" + (written - opened) + " close_ms=" + (closed - written)
++                + " publish_ms=" + (published - publishStarted)
++                + " total_ms=" + (published - started) + " bytes=" + jpeg.length + " rows=" + rows);
+     }
+ 
+     private void writeBitmap(Uri uri, ExifInterface exif, Bitmap bitmap, ContentResolver resolver)
+@@ -323,7 +337,10 @@
+         }
+         writeJpeg(imageUri, exif, jpeg, width, height, orientation, resolver);
+         ContentValues values = getContentValuesForData(title, date, location, mimeType, false);
++        final long metadataStarted = android.os.SystemClock.uptimeMillis();
+         resolver.update(imageUri, values, null, null);
++        Log.i(TAG, "OspreySaveStages extra_update_ms=" +
++                (android.os.SystemClock.uptimeMillis() - metadataStarted) + " uri=" + imageUri);
+         return imageUri;
+     }
+ 
+--- a/src/com/android/camera/one/v2/OneCameraImpl.java
++++ b/src/com/android/camera/one/v2/OneCameraImpl.java
+@@ -682,8 +682,13 @@
+             Log.w(TAG, "Could not read exif from gcam jpeg", e);
+             exif = null;
+         }
++        Log.i(TAG, "OspreySaveStages exif_prepare_ms=" +
++                (SystemClock.uptimeMillis() - saveStarted));
++        final long persistEntered = SystemClock.uptimeMillis();
+         ListenableFuture<Optional<Uri>> futureUri = session.saveAndFinish(jpegData, width, height,
+                 rotation, exif);
++        Log.i(TAG, "OspreySaveStages saveAndFinish_call_ms=" +
++                (SystemClock.uptimeMillis() - persistEntered));
+         Futures.addCallback(futureUri, new FutureCallback<Optional<Uri>>() {
+             @Override
+             public void onSuccess(Optional<Uri> uriOptional) {

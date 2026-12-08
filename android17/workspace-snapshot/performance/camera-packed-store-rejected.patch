@@ -1,0 +1,49 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -12,6 +12,7 @@
+ #include "debayer_cpu.h"
+ 
+ #include <algorithm>
++#include <cstring>
+ #if defined(__ARM_NEON)
+ #include <arm_neon.h>
+ #endif
+@@ -192,22 +193,22 @@
+ #define GAMMA(value) \
+ 	*dst++ = gammaLut_[std::clamp(value, 0, static_cast<int>(gammaLut_.size()) - 1)]
+ 
+-#define STORE_PIXEL(b_, g_, r_)                         \
+-	if constexpr (ccmEnabled) {                     \
+-		const CcmColumn &blue = blueCcm_[b_];   \
+-		const CcmColumn &green = greenCcm_[g_]; \
+-		const CcmColumn &red = redCcm_[r_];     \
+-		GAMMA(blue.b + green.b + red.b);        \
+-		GAMMA(blue.g + green.g + red.g);        \
+-		GAMMA(blue.r + green.r + red.r);        \
+-	} else {                                        \
+-		*dst++ = blue_[b_];                     \
+-		*dst++ = green_[g_];                    \
+-		*dst++ = red_[r_];                      \
+-	}                                               \
+-	if constexpr (addAlphaByte)                     \
+-		*dst++ = 255;                           \
+-	x++;
++#define STORE_PIXEL(b_, g_, r_) \
++    if constexpr (ccmEnabled) { \
++        const CcmColumn &blue = blueCcm_[b_]; \
++        const CcmColumn &green = greenCcm_[g_]; \
++        const CcmColumn &red = redCcm_[r_]; \
++        GAMMA(blue.b + green.b + red.b); \
++        GAMMA(blue.g + green.g + red.g); \
++        GAMMA(blue.r + green.r + red.r); \
++        if constexpr (addAlphaByte) \
++            *dst++ = 255; \
++    } else { \
++        const uint8_t pixel[] = { blue_[b_], green_[g_], red_[r_], 255 }; \
++        std::memcpy(dst, pixel, addAlphaByte ? 4 : 3); \
++        dst += addAlphaByte ? 4 : 3; \
++    } \
++    x++;
+ 
+ /*
+  * RGR

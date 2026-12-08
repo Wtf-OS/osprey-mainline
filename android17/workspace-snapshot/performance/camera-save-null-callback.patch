@@ -1,0 +1,13 @@
+--- a/src/com/android/camera/CaptureModule.java
++++ b/src/com/android/camera/CaptureModule.java
+@@ -1074,6 +1074,10 @@
+ 
+     @Override
+     public void onPictureSaved(Uri uri) {
++        if (uri == null) {
++            onPictureTakingFailed();
++            return;
++        }
+         mAppController.notifyNewMedia(uri);
+     }
+ 

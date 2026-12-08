@@ -1,0 +1,38 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1233,13 +1233,19 @@
+     } else {
+         focusExposureRestarts_ = 0;
+     }
+-            focusLocal_ = focusState_ == controls::AfStateFocused &&
+-                          focusBestScore_ > 0 && focusWindow_ == focusScanWindow_;
+-            if (!preserveWindow) focusScanWindow_ = focusWindow_;
+-            focusStartScore_ = -1;
+-            focusStart_ = focusLocal_ ? std::max(0, focusBestPosition_ - 48) : 0;
+-            focusEnd_ = focusLocal_ ? std::min(511, focusBestPosition_ + 48) : 511;
+-            focusStep_ = focusLocal_ ? 16 : 64;
++    if (!preserveWindow) {
++        focusLocal_ = focusState_ == controls::AfStateFocused &&
++                      focusBestScore_ > 0 && focusWindow_ == focusScanWindow_;
++        focusScanWindow_ = focusWindow_;
++        focusStart_ = focusLocal_ ? std::max(0, focusBestPosition_ - 48) : 0;
++        focusEnd_ = focusLocal_ ? std::min(511, focusBestPosition_ + 48) : 511;
++    } else if (!focusLocal_) {
++        // Discard coarse/refinement scores after an exposure change, retaining local bounds only.
++        focusStart_ = 0;
++        focusEnd_ = 511;
++    }
++    focusStartScore_ = -1;
++    focusStep_ = focusLocal_ ? 16 : 64;
+             if (sensor_->focusLens()->setFocusPosition(focusStart_)) {
+                 focusState_ = controls::AfStateFailed;
+                 return;
+@@ -1415,6 +1421,8 @@
+         focusScanMean_ = mean;
+     if (mean <= 20 || std::abs(mean - focusScanMean_) > focusScanMean_ * 0.2) {
+         LOG(SimplePipeline, Info) << "Osprey AF exposure changed from " << focusScanMean_ << " to " << mean;
++        if (mean <= 20)
++            focusLocal_ = false;
+         startFocusScan(true);
+         return;
+     }

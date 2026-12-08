@@ -1,0 +1,13 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1503,8 +1503,8 @@
+         return;
+     }
+     clock_gettime(CLOCK_MONOTONIC, &now);
+-    const uint64_t settleNs = focusSettling_ ||
+-        std::abs(focusScanPosition_ - previousPosition) >= 64 ? 150000000ULL : 80000000ULL;
++    const uint64_t settleNs = focusSettling_ ? 150000000ULL :
++        std::abs(focusScanPosition_ - previousPosition) >= 64 ? 100000000ULL : 50000000ULL;
+     focusValidAfter_ = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec + settleNs;
+ }
+ 

@@ -1,0 +1,131 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -323,6 +323,62 @@
+ 	}
+ }
+ 
++#if defined(__ARM_NEON)
++
++template<bool addAlphaByte, bool ccmEnabled, unsigned int pattern>
++int DebayerCpu::debayer10PNeon(uint8_t *&dst, const uint8_t *src[])
++{
++	static_assert(pattern < 4);
++	const int bytes = window_.width * 5 / 4;
++	const uint8_t centerKeys[] = { 2, 3, 4, 5, 7, 8, 9, 10 };
++	const uint8_t leftKeys[] = { 0, 2, 3, 4, 5, 7, 8, 9 };
++	const uint8_t rightKeys[] = { 3, 4, 5, 7, 8, 9, 10, 12 };
++	const uint8x8_t ck = vld1_u8(centerKeys), lk = vld1_u8(leftKeys), rk = vld1_u8(rightKeys);
++	const uint8x8_t even = vcreate_u8(0x00ff00ff00ff00ffULL);
++	int x = 0;
++	// Leave the last group scalar so the vector load needs no extra border bytes.
++	for (; x + 10 < bytes;) {
++		auto gather = [](uint8x16_t v, uint8x8_t keys) {uint8x8x2_t table={{vget_low_u8(v),vget_high_u8(v)}};return vtbl2_u8(table,keys); };
++		uint8x16_t p = vld1q_u8(src[0] + x - 2), c = vld1q_u8(src[1] + x - 2), n = vld1q_u8(src[2] + x - 2);
++		uint8x8_t pc = gather(p, ck), cc = gather(c, ck), nc = gather(n, ck), cl = gather(c, lk), cr = gather(c, rk);
++		uint8x8_t horizontal = vshrn_n_u16(vaddl_u8(cl, cr), 1);
++		uint8x8_t vertical = vshrn_n_u16(vaddl_u8(pc, nc), 1);
++		uint8x8_t cross = vshrn_n_u16(vaddq_u16(vaddl_u8(pc, nc), vaddl_u8(cl, cr)), 2);
++		uint8x8_t diagonal = vshrn_n_u16(vaddq_u16(vaddl_u8(gather(p, lk), gather(p, rk)), vaddl_u8(gather(n, lk), gather(n, rk))), 2);
++		uint8x8_t bv, gv, rv;
++		if constexpr (pattern == 0) {
++			bv = vbsl_u8(even, cc, horizontal);
++			gv = vbsl_u8(even, cross, cc);
++			rv = vbsl_u8(even, diagonal, vertical);
++		}
++		if constexpr (pattern == 1) {
++			bv = vbsl_u8(even, vertical, diagonal);
++			gv = vbsl_u8(even, cc, cross);
++			rv = vbsl_u8(even, horizontal, cc);
++		}
++		if constexpr (pattern == 2) {
++			bv = vbsl_u8(even, horizontal, cc);
++			gv = vbsl_u8(even, cc, cross);
++			rv = vbsl_u8(even, vertical, diagonal);
++		}
++		if constexpr (pattern == 3) {
++			bv = vbsl_u8(even, diagonal, vertical);
++			gv = vbsl_u8(even, cross, cc);
++			rv = vbsl_u8(even, cc, horizontal);
++		}
++		uint8_t samplesB[8], samplesG[8], samplesR[8];
++		vst1_u8(samplesB, bv);
++		vst1_u8(samplesG, gv);
++		vst1_u8(samplesR, rv);
++		for (unsigned int i = 0; i < 8; i++) {
++			STORE_PIXEL(samplesB[i], samplesG[i], samplesR[i])
++		}
++		x += 2;
++	}
++	return x;
++}
++#endif
++
+ template<bool addAlphaByte, bool ccmEnabled>
+ void DebayerCpu::debayer10P_BGBG_BGR888(uint8_t *dst, const uint8_t *src[])
+ {
+@@ -336,7 +392,11 @@
+ 	 * x - 2 to skip the 5th byte with least-significant bits for 4 pixels.
+ 	 * Same for last pixel (uses x + 2) and looking at the next column.
+ 	 */
+-	for (int x = 0; x < widthInBytes;) {
++	int x = 0;
++#if defined(__ARM_NEON)
++	x = debayer10PNeon<addAlphaByte, ccmEnabled, 0>(dst, src);
++#endif
++	for (; x < widthInBytes;) {
+ 		/* First pixel */
+ 		BGGR_BGR888(2, 1, 1)
+ 		/* Second pixel BGGR -> GBRG */
+@@ -357,7 +417,11 @@
+ 	const uint8_t *curr = src[1];
+ 	const uint8_t *next = src[2];
+ 
+-	for (int x = 0; x < widthInBytes;) {
++	int x = 0;
++#if defined(__ARM_NEON)
++	x = debayer10PNeon<addAlphaByte, ccmEnabled, 1>(dst, src);
++#endif
++	for (; x < widthInBytes;) {
+ 		/* First pixel */
+ 		GRBG_BGR888(2, 1, 1)
+ 		/* Second pixel GRBG -> RGGB */
+@@ -378,7 +442,11 @@
+ 	const uint8_t *curr = src[1];
+ 	const uint8_t *next = src[2];
+ 
+-	for (int x = 0; x < widthInBytes;) {
++	int x = 0;
++#if defined(__ARM_NEON)
++	x = debayer10PNeon<addAlphaByte, ccmEnabled, 2>(dst, src);
++#endif
++	for (; x < widthInBytes;) {
+ 		/* Even pixel */
+ 		GBRG_BGR888(2, 1, 1)
+ 		/* Odd pixel GBGR -> BGGR */
+@@ -399,7 +467,11 @@
+ 	const uint8_t *curr = src[1];
+ 	const uint8_t *next = src[2];
+ 
+-	for (int x = 0; x < widthInBytes;) {
++	int x = 0;
++#if defined(__ARM_NEON)
++	x = debayer10PNeon<addAlphaByte, ccmEnabled, 3>(dst, src);
++#endif
++	for (; x < widthInBytes;) {
+ 		/* Even pixel */
+ 		RGGB_BGR888(2, 1, 1)
+ 		/* Odd pixel RGGB -> GRBG */
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -103,6 +103,11 @@
+ 	template<bool addAlphaByte, bool ccmEnabled>
+ 	void debayer12_GRGR_BGR888(uint8_t *dst, const uint8_t *src[]);
+ 	/* CSI-2 packed 10-bit raw bayer format (all the 4 orders) */
++#if defined(__ARM_NEON)
++	template<bool addAlphaByte, bool ccmEnabled, unsigned int pattern>
++	int debayer10PNeon(uint8_t *&dst, const uint8_t *src[]);
++#endif
++
+ 	template<bool addAlphaByte, bool ccmEnabled>
+ 	void debayer10P_BGBG_BGR888(uint8_t *dst, const uint8_t *src[]);
+ 	template<bool addAlphaByte, bool ccmEnabled>

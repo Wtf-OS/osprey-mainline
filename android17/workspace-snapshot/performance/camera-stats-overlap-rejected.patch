@@ -1,0 +1,42 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -1333,6 +1333,8 @@
+ 					     in.planes()[0].data(),
+ 					     nv12Output_ ? nullptr : out.planes()[0].data());
+ 
++	};
++	auto waitCpuProcess = [&]() {
+ 		{
+ 			MutexLocker locker(workPendingMutex_);
+ 			workPendingCv_.wait(locker, [&]() LIBCAMERA_TSA_REQUIRES(workPendingMutex_) {
+@@ -1342,11 +1344,14 @@
+ 		}
+ 
+ 	};
+-	int conversionResult = cpuProcess();
++	cpuProcess();
++	int conversionResult;
+ 	if (useRaw64) {
+ 		const int fds[]{ input->planes()[0].fd.get(), raw64Scratch_->planes()[0].fd.get() };
+ 		rawabi::Reply reply;
+ 		const auto result = raw64Client_->render(rawRequest, fds, 2000, &reply);
++		// Both readers must finish before fallback resets statistics or reuses buffers.
++		conversionResult = waitCpuProcess();
+ 		if (!result.quiescent)
+ 			LOG(Debayer, Fatal) << "RAW64 still owns frame buffers after timeout; refusing buffer reuse";
+ 		scratchSync.emplace(raw64Scratch_->planes()[0].fd);
+@@ -1355,10 +1360,13 @@
+ 			raw64Client_.reset();
+ 			raw64StatsOnly_ = false;
+ 			stats_->startFrame(frame);
+-			conversionResult = cpuProcess();
++			cpuProcess();
++			conversionResult = waitCpuProcess();
+ 		} else {
+ 			LOG(Debayer, Info) << "RAW64 photo frame=" << frame << " workerUs=" << reply.workerTimeLow;
+ 		}
++	} else {
++		conversionResult = waitCpuProcess();
+ 	}
+ 
+     const int noiseMode = output->request() ?

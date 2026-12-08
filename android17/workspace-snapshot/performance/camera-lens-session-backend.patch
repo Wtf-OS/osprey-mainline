@@ -1,0 +1,51 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -2147,6 +2147,10 @@
+ {
+     // Retain focus across stream switches, but refocus when a client opens the camera again.
+     SimpleCameraData *data = cameraData(camera);
++    if (data->sensor_->model() == "s5k3m2" && data->sensor_->focusLens()) {
++        data->sensor_->focusLens()->close();
++    }
++
+     data->focusState_ = controls::AfStateIdle;
+     data->focusMode_ = controls::AfModeAuto;
+     data->focusPauseState_ = controls::AfPauseStateRunning;
+@@ -2271,16 +2275,20 @@
+ 	data->focusScanPosition_ = -1;
+     data->focusLocal_ = false;
+     if (data->sensor_->model() == "s5k3m2" && data->sensor_->focusLens()) {
+-        if (!data->sensor_->focusLens()->init() &&
+-            !data->sensor_->focusLens()->setFocusPosition(restoreFocus ? data->focusBestPosition_ : 0)) {
++        CameraLens *lens = data->sensor_->focusLens();
++        const bool retainedFocus = restoreFocus && lens->isOpen();
++        if (!lens->init() &&
++            (retainedFocus || !lens->setFocusPosition(restoreFocus ? data->focusBestPosition_ : 0))) {
+             if (restoreFocus) {
+                 data->focusState_ = controls::AfStateFocused;
+-                timespec now;
+-                clock_gettime(CLOCK_MONOTONIC, &now);
+-                data->focusCaptureValidAfter_ = uint64_t(now.tv_sec) * 1000000000ULL +
+-                                               now.tv_nsec + 150000000ULL;
++                if (!retainedFocus) {
++                    timespec now;
++                    clock_gettime(CLOCK_MONOTONIC, &now);
++                    data->focusCaptureValidAfter_ = uint64_t(now.tv_sec) * 1000000000ULL +
++                                                   now.tv_nsec + 150000000ULL;
++                }
+                 LOG(SimplePipeline, Info) << "Osprey restored focus "
+-                                          << data->focusBestPosition_;
++                                          << data->focusBestPosition_ << " retained=" << retainedFocus;
+             } else {
+             data->focusScanWindow_ = {};
+             data->focusScanPosition_ = 0;
+@@ -2330,9 +2338,6 @@
+ 			data->swIsp_->stop();
+ 	}
+ 
+-	if (data->sensor_->model() == "s5k3m2" && data->sensor_->focusLens()) {
+-		data->sensor_->focusLens()->close();
+-	}
+ 	video->releaseBuffers();
+ 
+ 	data->clearIncompleteRequests();

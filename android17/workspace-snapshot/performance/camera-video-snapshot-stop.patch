@@ -1,0 +1,108 @@
+--- a/src/com/android/camera/VideoModule.java
++++ b/src/com/android/camera/VideoModule.java
+@@ -126,6 +126,8 @@
+ 
+     private boolean mIsInReviewMode;
+     private boolean mSnapshotInProgress = false;
++    private JpegPictureCallback mVideoSnapshotCallback;
++    private boolean mStopAfterSnapshot;
+ 
+     // Preference must be read before starting preview. We check this before starting
+     // preview.
+@@ -415,10 +417,12 @@
+             mCameraDevice.applySettings(mCameraSettings);
+ 
+             Log.i(TAG, "Video snapshot start");
++            mVideoSnapshotCallback = new JpegPictureCallback(loc);
++            mSnapshotInProgress = true;
++            showVideoSnapshotUI(true);
++            mHandler.postDelayed(mVideoSnapshotCallback, 5000);
+             mCameraDevice.takePicture(mHandler,
+-                    null, null, null, new JpegPictureCallback(loc));
+-            showVideoSnapshotUI(true);
+-            mSnapshotInProgress = true;
++                    null, null, null, mVideoSnapshotCallback);
+         }
+     }
+ 
+@@ -1007,7 +1011,7 @@
+         mActivity.getCameraProvider().releaseCamera(mCameraDevice.getCameraId());
+         mCameraDevice = null;
+         mPreviewing = false;
+-        mSnapshotInProgress = false;
++        finishVideoSnapshot();
+         if (mFocusManager != null) {
+             mFocusManager.onCameraReleased();
+         }
+@@ -1462,11 +1466,10 @@
+     }
+ 
+     private boolean stopVideoRecording() {
+-        // Do nothing if camera device is still capturing photo. Monkey test can trigger app crashes
+-        // (b/17313985) without this check. Crash could also be reproduced by continuously tapping
+-        // on shutter button and preview with two fingers.
++        // Defer until callback/timeout to avoid Camera1 stop/capture races (b/17313985).
+         if (mSnapshotInProgress) {
+-            Log.v(TAG, "Skip stopVideoRecording since snapshot in progress");
++            Log.v(TAG, "Defer stopVideoRecording until snapshot completes");
++            mStopAfterSnapshot = true;
+             return true;
+         }
+         Log.v(TAG, "stopVideoRecording");
+@@ -1770,6 +1773,7 @@
+     @Override
+     public void pause() {
+         mPaused = true;
++        finishVideoSnapshot();
+ 
+         mAppController.getOrientationManager().removeOnOrientationChangeListener(this);
+ 
+@@ -1923,19 +1927,44 @@
+         }
+     }
+ 
+-    private final class JpegPictureCallback implements CameraPictureCallback {
++    private void finishVideoSnapshot() {
++        if (mVideoSnapshotCallback != null) {
++            mHandler.removeCallbacks(mVideoSnapshotCallback);
++            mVideoSnapshotCallback = null;
++        }
++        mSnapshotInProgress = false;
++        showVideoSnapshotUI(false);
++        boolean stopRecording = mStopAfterSnapshot;
++        mStopAfterSnapshot = false;
++        if (stopRecording && mMediaRecorderRecording) {
++            onStopVideoRecording();
++        }
++    }
++
++    private final class JpegPictureCallback implements CameraPictureCallback, Runnable {
+         Location mLocation;
+ 
+         public JpegPictureCallback(Location loc) {
+             mLocation = loc;
++        }
++
++        @Override
++        public void run() {
++            if (mVideoSnapshotCallback == this) {
++                Log.w(TAG, "Video snapshot timed out; restoring recording controls");
++                finishVideoSnapshot();
++            }
+         }
+ 
+         @Override
+         public void onPictureTaken(byte [] jpegData, CameraProxy camera) {
+             Log.i(TAG, "Video snapshot taken.");
+-            mSnapshotInProgress = false;
+-            showVideoSnapshotUI(false);
+-            storeImage(jpegData, mLocation);
++            if (mVideoSnapshotCallback == this) {
++                finishVideoSnapshot();
++            }
++            if (jpegData != null && jpegData.length != 0) {
++                storeImage(jpegData, mLocation);
++            }
+         }
+     }
+ 

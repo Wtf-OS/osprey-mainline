@@ -1,0 +1,21 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -1179,8 +1179,16 @@
+ 			// Filter cached memory; DMA output is written once and never read back.
+ 			uint8_t *y = nv12Buffer_.data();
+ 			uint8_t *uv = y + ySize;
+-			std::fill(y, y + ySize, 16);
+-			std::fill(uv, uv + uvSize, 128);
++			// ARGBToNV12 overwrites active pixels; initialize only row padding.
++			if (nv12Stride_ > window_.width)
++				for (unsigned int row = 0; row < window_.height; ++row)
++					std::fill(y + row * nv12Stride_ + window_.width,
++						  y + (row + 1) * nv12Stride_, 16);
++			const unsigned int uvWidth = ((window_.width + 1) / 2) * 2;
++			if (nv12Stride_ > uvWidth)
++				for (unsigned int row = 0; row < (window_.height + 1) / 2; ++row)
++					std::fill(uv + row * nv12Stride_ + uvWidth,
++						  uv + (row + 1) * nv12Stride_, 128);
+ 			/* DRM XRGB8888 stores B,G,R,X bytes, matching libyuv ARGB. */
+ 			int ret = libyuv::ARGBToNV12(rgbBuffer_.data(), outputConfig_.stride,
+ 						  y, nv12Stride_, uv, nv12Stride_,

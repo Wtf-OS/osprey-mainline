@@ -1,0 +1,45 @@
+From da650698401b5f308bcbf0f2d9761d4483a5359f Mon Sep 17 00:00:00 2001
+From: MrBoombastic <contact@amroz.xyz>
+Date: Fri, 9 Oct 2026 02:20:38 +0200
+Subject: [PATCH] fix(mainline): retain shader types until workers exit
+
+Change-Id: I3bac1bafd5cf5f7cec724fd846ac6b58b9dc04fc
+---
+ src/gallium/drivers/freedreno/ir3/ir3_gallium.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/gallium/drivers/freedreno/ir3/ir3_gallium.c b/src/gallium/drivers/freedreno/ir3/ir3_gallium.c
+index ccec262e886..bfc15f0e5f4 100644
+--- a/src/gallium/drivers/freedreno/ir3/ir3_gallium.c
++++ b/src/gallium/drivers/freedreno/ir3/ir3_gallium.c
+@@ -6,6 +6,7 @@
+  *    Rob Clark <robclark@freedesktop.org>
+  */
+ 
++#include "compiler/glsl_types.h"
+ #include "pipe/p_screen.h"
+ #include "pipe/p_state.h"
+ #include "tgsi/tgsi_dump.h"
+@@ -540,6 +541,11 @@ ir3_screen_init(struct pipe_screen *pscreen)
+ {
+    struct fd_screen *screen = fd_screen(pscreen);
+ 
++   /* Shader workers can outlive Mesa's GL atexit cleanup. Keep their NIR
++    * types alive until the compile queue has been joined.
++    */
++   glsl_type_singleton_init_or_ref();
++
+    struct ir3_compiler_options options = {
+       .bindless_fb_read_descriptor =
+          ir3_shader_descriptor_set(PIPE_SHADER_FRAGMENT),
+@@ -590,6 +596,7 @@ ir3_screen_fini(struct pipe_screen *pscreen)
+    util_queue_destroy(&screen->compile_queue);
+    ir3_compiler_destroy(screen->compiler);
+    screen->compiler = NULL;
++   glsl_type_singleton_decref();
+ }
+ 
+ void
+-- 
+2.47.3
+

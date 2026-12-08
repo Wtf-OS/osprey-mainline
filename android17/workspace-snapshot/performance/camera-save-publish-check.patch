@@ -1,0 +1,13 @@
+--- a/src/com/android/camera/Storage.java
++++ b/src/com/android/camera/Storage.java
+@@ -198,7 +198,9 @@
+         values.put(Media.HEIGHT, height);
+         values.put(Media.ORIENTATION, orientation);
+         values.put(Media.IS_PENDING, 0);
+-        resolver.update(uri, values, null, null);
++        if (resolver.update(uri, values, null, null) != 1) {
++            throw new IOException("Could not publish saved image");
++        }
+     }
+ 
+     private void writeBitmap(Uri uri, ExifInterface exif, Bitmap bitmap, ContentResolver resolver)

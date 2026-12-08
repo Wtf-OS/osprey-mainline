@@ -1,0 +1,13 @@
+diff --git a/camera2/portability/src/com/android/ex/camera2/portability/AndroidCameraAgentImpl.java b/camera2/portability/src/com/android/ex/camera2/portability/AndroidCameraAgentImpl.java
+index a2b6299..4b621f2 100644
+--- a/camera2/portability/src/com/android/ex/camera2/portability/AndroidCameraAgentImpl.java
++++ b/camera2/portability/src/com/android/ex/camera2/portability/AndroidCameraAgentImpl.java
+@@ -778,7 +778,7 @@ class AndroidCameraAgentImpl extends CameraAgent {
+         @Deprecated
+         @Override
+         public android.hardware.Camera getCamera() {
+-            if (getCameraState().isInvalid()) {
++            if (getCameraState().isInvalid() || mCamera != mCameraHandler.mCamera) {
+                 return null;
+             }
+             return mCamera;

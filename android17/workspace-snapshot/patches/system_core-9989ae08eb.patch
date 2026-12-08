@@ -1,0 +1,36 @@
+From 9989ae08eb11043189fc058bc3e03bea3b3f595e Mon Sep 17 00:00:00 2001
+From: MrBoombastic <contact@amroz.xyz>
+Date: Fri, 9 Oct 2026 14:24:10 +0200
+Subject: [PATCH] fix(mainline): detect sealed memfd without Android ioctl
+
+Change-Id: I409135b14602785e30a8be98f22d206f0f8d33f9
+---
+ libcutils/ashmem-dev.cpp | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/libcutils/ashmem-dev.cpp b/libcutils/ashmem-dev.cpp
+index 0874655..54171de 100644
+--- a/libcutils/ashmem-dev.cpp
++++ b/libcutils/ashmem-dev.cpp
+@@ -96,9 +96,15 @@ static bool __has_memfd_support() {
+     // Check that the kernel supports the ashmem ioctls on a memfd.
+     int ashmem_size = TEMP_FAILURE_RETRY(ioctl(fd, ASHMEM_GET_SIZE, 0));
+     if (ashmem_size != static_cast<int>(buf_size)) {
+-        ALOGE("ioctl(ASHMEM_GET_SIZE): %d != buf_size: %zd , no ashmem-memfd compat support",
+-              ashmem_size, buf_size);
+-        return false;
++        // Upstream mainline has sealed memfd, without Android Common's ashmem ioctl.
++        struct stat st;
++        if (ashmem_size != -1 || errno != ENOTTY ||
++            !android::base::GetBoolProperty("debug.mainline.allow_memfd", false) ||
++            fstat(fd, &st) == -1 || st.st_size != static_cast<off_t>(buf_size)) {
++            ALOGE("ioctl(ASHMEM_GET_SIZE): %d != buf_size: %zd , no ashmem-memfd compat support",
++                  ashmem_size, buf_size);
++            return false;
++        }
+     }
+ 
+     if (debug_log) {
+-- 
+2.47.3
+

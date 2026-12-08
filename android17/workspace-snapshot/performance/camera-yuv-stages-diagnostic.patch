@@ -1,0 +1,41 @@
+--- a/src/android/yuv/post_processor_yuv.cpp
++++ b/src/android/yuv/post_processor_yuv.cpp
+@@ -65,6 +65,7 @@
+ 	}
+ 
+ 	std::optional<DmaSyncer> sourceSync{std::in_place, source.planes()[0].fd, DmaSyncer::SyncType::Read};
++	const auto syncEnd = std::chrono::steady_clock::now();
+ 	const MappedFrameBuffer sourceMapped(&source, MappedFrameBuffer::MapFlag::Read);
+ 	if (!sourceMapped.isValid()) {
+ 		LOG(YUV, Error) << "Failed to mmap camera frame buffer";
+@@ -73,6 +74,7 @@
+ 		return;
+ 	}
+ 
++	const auto mapEnd = std::chrono::steady_clock::now();
+ 	int ret = libyuv::NV12Scale(sourceMapped.planes()[0].data(),
+ 				    sourceStride_[0],
+ 				    sourceMapped.planes()[1].data(),
+@@ -92,11 +94,22 @@
+ 		return;
+ 	}
+ 
++	const auto copyEnd = std::chrono::steady_clock::now();
+ 	const auto processUs = std::chrono::duration_cast<std::chrono::microseconds>(
+ 		std::chrono::steady_clock::now() - processStart).count();
+ 	if (processUs > 10000)
+ 		LOG(YUV, Info) << "YUV output processing took us=" << processUs;
+ 	sourceSync.reset();
++	const auto endSync = std::chrono::steady_clock::now();
++	if (source.metadata().sequence % 30 == 0) {
++		auto us = [](auto a, auto b) { return std::chrono::duration_cast<std::chrono::microseconds>(b - a).count(); };
++		LOG(YUV, Info) << "YUV stages sequence=" << source.metadata().sequence
++			<< " stream=" << streamBuffer->stream
++			<< " sync-us=" << us(processStart, syncEnd)
++			<< " map-us=" << us(syncEnd, mapEnd)
++			<< " copy-us=" << us(mapEnd, copyEnd)
++			<< " end-us=" << us(copyEnd, endSync);
++	}
+ 	processComplete.emit(streamBuffer, PostProcessor::Status::Success);
+ }
+ 

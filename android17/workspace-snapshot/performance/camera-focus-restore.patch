@@ -1,0 +1,256 @@
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 0aa26ed..881c65e 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -211,7 +211,7 @@ class SimpleFrames
+ public:
+ 	void create(Request *request, bool metadataRequested);
+ 	void destroy(uint32_t frame);
+-	void clear();
++	void clear(PipelineHandler *pipe);
+ 
+ 	SimpleFrameInfo *find(uint32_t frame);
+ 
+@@ -231,9 +231,14 @@ void SimpleFrames::destroy(uint32_t frame)
+ 	frameInfo_.erase(frame);
+ }
+ 
+-void SimpleFrames::clear()
++void SimpleFrames::clear(PipelineHandler *pipe)
+ {
+-	frameInfo_.clear();
++    // Completed buffers can still be waiting for IPA metadata when the ISP stops.
++    while (!frameInfo_.empty()) {
++        Request *request = frameInfo_.begin()->second.request;
++        frameInfo_.erase(frameInfo_.begin());
++        pipe->cancelRequest(request);
++    }
+ }
+ 
+ SimpleFrameInfo *SimpleFrames::find(uint32_t frame)
+@@ -355,6 +360,12 @@ public:
+ 
+ 	std::unique_ptr<DelayedControls> delayedCtrls_;
+ 
++	unsigned int conversionBufferCount_ = 2;
++	bool stopping_ = true;
++	unsigned int captureDiagnosticFrames_ = 0;
++	unsigned int captureDiagnosticGaps_ = 0;
++	unsigned int captureDiagnosticNoRequest_ = 0;
++	unsigned int captureDiagnosticSequence_ = 0;
+ 	std::vector<std::unique_ptr<FrameBuffer>> conversionBuffers_;
+ 	struct RequestOutputs {
+ 		Request *request;
+@@ -376,6 +387,7 @@ public:
+ 	int focusState_ = controls::AfStateIdle;
+ 	int focusScanPosition_ = -1;
+ 	uint64_t focusValidAfter_ = 0;
++	uint64_t focusCaptureValidAfter_ = 0;
+     int focusStep_ = 64;
+     int focusEnd_ = 480;
+     bool focusSettling_ = false;
+@@ -414,7 +426,7 @@ public:
+ 	const Transform &combinedTransform() const { return combinedTransform_; }
+ 
+ private:
+-	static constexpr unsigned int kNumBuffersDefault = 4;
++	static constexpr unsigned int kNumBuffersDefault = 2;
+ 	static constexpr unsigned int kNumBuffersMax = 32;
+ 
+ 	/*
+@@ -457,7 +469,7 @@ protected:
+ 
+ private:
+ 	static constexpr unsigned int kMaxQueuedRequestsDevice = 4;
+-	static constexpr unsigned int kNumInternalBuffers = 4;
++	static constexpr unsigned int kNumInternalBuffers = 2;
+ 
+ 	struct EntityData {
+ 		std::unique_ptr<V4L2VideoDevice> video;
+@@ -952,6 +964,34 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 	 * \todo The sensor timestamp should be better estimated by connecting
+ 	 * to the V4L2Device::frameStart signal if the platform provides it.
+ 	 */
++	const unsigned int sequence = buffer->metadata().sequence;
++	if (captureDiagnosticFrames_ && sequence > captureDiagnosticSequence_ + 1)
++		captureDiagnosticGaps_ += sequence - captureDiagnosticSequence_ - 1;
++	captureDiagnosticSequence_ = sequence;
++	if (useConversion_ && conversionQueue_.empty())
++		++captureDiagnosticNoRequest_;
++	if (++captureDiagnosticFrames_ % 60 == 0)
++		LOG(SimplePipeline, Info) << "Capture cadence frames=" << captureDiagnosticFrames_
++			<< " sequence-gaps=" << captureDiagnosticGaps_
++			<< " no-request=" << captureDiagnosticNoRequest_;
++
++	// A still session powers the lens back on; queued raw frames may predate restoration.
++	if (useConversion_ && !rawStream_ && focusCaptureValidAfter_) {
++		timespec now;
++		clock_gettime(CLOCK_MONOTONIC, &now);
++		const uint64_t nowNs = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec;
++		if (buffer->metadata().timestamp < focusCaptureValidAfter_ &&
++		    nowNs < focusCaptureValidAfter_ + 2000000000ULL) {
++			video_->queueBuffer(buffer);
++			return;
++		}
++		if (buffer->metadata().timestamp < focusCaptureValidAfter_)
++			LOG(SimplePipeline, Warning) << "Stale sensor timestamp after lens settle";
++		LOG(SimplePipeline, Info) << "Osprey focus frame timestamp=" << buffer->metadata().timestamp
++		                          << " settled-after=" << focusCaptureValidAfter_;
++		focusCaptureValidAfter_ = 0;
++	}
++
+ 	Request *request = buffer->request();
+ 
+ 	if (useConversion_ && !conversionQueue_.empty()) {
+@@ -1076,9 +1116,9 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ void SimpleCameraData::clearIncompleteRequests()
+ {
+ 	while (!conversionQueue_.empty()) {
+-		pipe()->cancelRequest(conversionQueue_.front().request);
+ 		conversionQueue_.pop();
+ 	}
++	frameInfo_.clear(pipe());
+ }
+ 
+ void SimpleCameraData::tryCompleteRequest(Request *request)
+@@ -1106,7 +1146,7 @@ void SimpleCameraData::conversionInputDone(FrameBuffer *buffer)
+ 		Request *request = buffer->request();
+ 		if (pipe()->completeBuffer(request, buffer))
+ 			tryCompleteRequest(request);
+-	} else {
++	} else if (!stopping_) {
+ 		/* Queue the input buffer back for capture. */
+ 		video_->queueBuffer(buffer);
+ 	}
+@@ -1122,6 +1162,8 @@ void SimpleCameraData::addFocusControls()
+             int32_t(controls::draft::NoiseReductionModeFast),
+             int32_t(controls::draft::NoiseReductionModeHighQuality) };
+         map[&controls::draft::NoiseReductionMode] = ControlInfo(modes, int32_t(controls::draft::NoiseReductionModeFast));
++        const Size full = sensor_->resolution();
++        map[&controls::ScalerCrop] = ControlInfo(Rectangle(full / 4), Rectangle(full), Rectangle(full));
+     }
+     if (ospreyFlashAvailable(sensor_->id())) {
+         map[&controls::draft::OspreyFlashMode] = ControlInfo(0, 3, 0);
+@@ -1849,7 +1891,10 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 	inputCfg.pixelFormat = videoFormat.toPixelFormat();
+ 	inputCfg.size = pipeConfig->captureSize;
+ 	inputCfg.stride = captureFormat.planes[0].bpl;
+-	inputCfg.bufferCount = data->swIsp_ ? 2 : kNumInternalBuffers;
++	/* Supply both ping-pong slots while processing preview; bound full-resolution RAM. */
++	data->conversionBufferCount_ = data->swIsp_ &&
++		inputCfg.size.width * inputCfg.size.height <= 8000000 ? 4 : kNumInternalBuffers;
++	inputCfg.bufferCount = data->conversionBufferCount_;
+ 
+ 	if (data->converter_) {
+ 		return data->converter_->configure(inputCfg, outputCfgs);
+@@ -1908,7 +1953,7 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 		 * When using the converter allocate a fixed number of internal
+ 		 * buffers.
+ 		 */
+-		ret = video->allocateBuffers(data->swIsp_ ? 2 : kNumInternalBuffers,
++		ret = video->allocateBuffers(data->conversionBufferCount_,
+ 					     &data->conversionBuffers_);
+ 	} else {
+ 		/*
+@@ -1936,6 +1981,12 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 						      &DelayedControls::applyControls);
+ 	}
+ 
++	data->captureDiagnosticFrames_ = 0;
++	data->captureDiagnosticGaps_ = 0;
++	data->captureDiagnosticNoRequest_ = 0;
++	data->focusCaptureValidAfter_ = 0;
++	data->stopping_ = false;
++
+ 	ret = video->streamOn();
+ 	if (ret < 0) {
+ 		stop(camera);
+@@ -1962,13 +2013,24 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 				video->queueBuffer(buffer.get());
+ 	}
+ 
++
++	const bool restoreFocus = data->focusState_ == controls::AfStateFocused;
+ 	data->focusWindow_ = {};
+ 	data->focusMode_ = controls::AfModeAuto;
+ 	data->focusState_ = controls::AfStateIdle;
+ 	data->focusScanPosition_ = -1;
+     if (data->sensor_->model() == "s5k3m2" && data->sensor_->focusLens()) {
+         if (!data->sensor_->focusLens()->init() &&
+-            !data->sensor_->focusLens()->setFocusPosition(0)) {
++            !data->sensor_->focusLens()->setFocusPosition(restoreFocus ? data->focusBestPosition_ : 0)) {
++            if (restoreFocus) {
++                data->focusState_ = controls::AfStateFocused;
++                timespec now;
++                clock_gettime(CLOCK_MONOTONIC, &now);
++                data->focusCaptureValidAfter_ = uint64_t(now.tv_sec) * 1000000000ULL +
++                                               now.tv_nsec + 150000000ULL;
++                LOG(SimplePipeline, Info) << "Osprey restored focus "
++                                          << data->focusBestPosition_;
++            } else {
+             data->focusScanPosition_ = 0;
+             data->focusBestPosition_ = 0;
+             data->focusBestScore_ = -1;
+@@ -1979,6 +2041,7 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+             clock_gettime(CLOCK_MONOTONIC, &now);
+             data->focusValidAfter_ = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec + 1000000000ULL;
+             data->focusState_ = controls::AfStateScanning;
++            }
+         }
+     }
+ 
+@@ -1997,6 +2060,12 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ 							 &DelayedControls::applyControls);
+ 	}
+ 
++	// ISP completion during shutdown must not restart the capture queue.
++	data->stopping_ = true;
++	// Stop raw capture before draining ISP workers and returning request buffers.
++	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
++	video->streamOff();
++
+ 	if (data->useConversion_) {
+ 		if (data->converter_)
+ 			data->converter_->stop();
+@@ -2007,12 +2076,8 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ 	if (data->sensor_->model() == "s5k3m2" && data->sensor_->focusLens()) {
+ 		data->sensor_->focusLens()->close();
+ 	}
+-	video->streamOff();
+ 	video->releaseBuffers();
+ 
+-	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
+-
+-	data->frameInfo_.clear();
+ 	data->clearIncompleteRequests();
+ 	data->conversionBuffers_.clear();
+ 
+@@ -2023,6 +2088,28 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
+ 	data->focusControls(request->controls());
++	if (data->swIsp_ && (data->sensor_->model() == "s5k3m2" || data->sensor_->model() == "s5k5e2")) {
++		const Size full = data->sensor_->resolution();
++		Rectangle crop = request->controls().get(controls::ScalerCrop).value_or(Rectangle(full));
++		const Rectangle requestedCrop = crop;
++		crop.width = std::clamp(crop.width, full.width / 4, full.width);
++		crop.height = std::clamp(crop.height, full.height / 4, full.height);
++		crop.x = (full.width - crop.width) / 2;
++		crop.y = (full.height - crop.height) / 2;
++		request->_d()->metadata().set(controls::ScalerCrop, crop);
++		// Debayer output can be a binned sensor mode; translate the active-array crop.
++		const Size output = data->streams_[0].configuration().size;
++		request->controls().set(controls::ScalerCrop, Rectangle(
++			crop.x * output.width / full.width,
++			crop.y * output.height / full.height,
++			crop.width * output.width / full.width,
++			crop.height * output.height / full.height));
++		if (output.width * output.height > 8000000)
++			LOG(SimplePipeline, Info) << "Photo crop sensor=" << full
++				<< " requested=" << requestedCrop << " active=" << crop
++				<< " output=" << output << " scaled="
++				<< request->controls().get(controls::ScalerCrop).value();
++	}
+ 	int ret;
+ 
+ 	std::map<const Stream *, FrameBuffer *> buffers;

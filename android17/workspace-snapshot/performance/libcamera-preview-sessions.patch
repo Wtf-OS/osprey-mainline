@@ -1,0 +1,215 @@
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index b43e7a6..477d52a 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -765,7 +765,8 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 			 * be used when constructing the subsequent mapped
+ 			 * streams.
+ 			 */
+-			if (stream.type == CameraStream::Type::Direct)
++			if (stream.type == CameraStream::Type::Direct ||
++			    stream.type == CameraStream::Type::Internal)
+ 				sourceStream = &streams_.back();
+ 		}
+ 	}
+@@ -915,7 +916,8 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+ 		controls.set(controls::ScalerCrop, cropRegion);
+ 	}
+ 
+-	if (settings.getEntry(ANDROID_STATISTICS_FACE_DETECT_MODE, &entry)) {
++	if (camera_->controls().find(&controls::draft::FaceDetectMode) != camera_->controls().end() &&
++        settings.getEntry(ANDROID_STATISTICS_FACE_DETECT_MODE, &entry)) {
+ 		const uint8_t *data = entry.data.u8;
+ 		controls.set(controls::draft::FaceDetectMode, data[0]);
+ 	}
+diff --git a/src/android/camera_hal_manager.cpp b/src/android/camera_hal_manager.cpp
+index 0dcc862..6f4ed61 100644
+--- a/src/android/camera_hal_manager.cpp
++++ b/src/android/camera_hal_manager.cpp
+@@ -10,6 +10,7 @@
+ #include <libcamera/base/log.h>
+ 
+ #include <libcamera/camera.h>
++#include <libcamera/logging.h>
+ #include <libcamera/property_ids.h>
+ 
+ #include "camera_device.h"
+@@ -46,6 +47,10 @@ CameraHalManager *CameraHalManager::instance()
+ 
+ int CameraHalManager::init()
+ {
++#ifdef __ANDROID__
++    // Android syslog reaches logcat; provider stderr is discarded.
++    logSetTarget(LoggingTargetSyslog);
++#endif
+ 	cameraManager_ = std::make_unique<CameraManager>();
+ 
+ 	/*
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 0aa26ed..fca0c96 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -211,7 +211,7 @@ class SimpleFrames
+ public:
+ 	void create(Request *request, bool metadataRequested);
+ 	void destroy(uint32_t frame);
+-	void clear();
++	void clear(PipelineHandler *pipe);
+ 
+ 	SimpleFrameInfo *find(uint32_t frame);
+ 
+@@ -231,9 +231,14 @@ void SimpleFrames::destroy(uint32_t frame)
+ 	frameInfo_.erase(frame);
+ }
+ 
+-void SimpleFrames::clear()
++void SimpleFrames::clear(PipelineHandler *pipe)
+ {
+-	frameInfo_.clear();
++    // Completed buffers can still be waiting for IPA metadata when the ISP stops.
++    while (!frameInfo_.empty()) {
++        Request *request = frameInfo_.begin()->second.request;
++        frameInfo_.erase(frameInfo_.begin());
++        pipe->cancelRequest(request);
++    }
+ }
+ 
+ SimpleFrameInfo *SimpleFrames::find(uint32_t frame)
+@@ -414,7 +419,7 @@ public:
+ 	const Transform &combinedTransform() const { return combinedTransform_; }
+ 
+ private:
+-	static constexpr unsigned int kNumBuffersDefault = 4;
++	static constexpr unsigned int kNumBuffersDefault = 2;
+ 	static constexpr unsigned int kNumBuffersMax = 32;
+ 
+ 	/*
+@@ -457,7 +462,7 @@ protected:
+ 
+ private:
+ 	static constexpr unsigned int kMaxQueuedRequestsDevice = 4;
+-	static constexpr unsigned int kNumInternalBuffers = 4;
++	static constexpr unsigned int kNumInternalBuffers = 2;
+ 
+ 	struct EntityData {
+ 		std::unique_ptr<V4L2VideoDevice> video;
+@@ -1076,9 +1081,9 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ void SimpleCameraData::clearIncompleteRequests()
+ {
+ 	while (!conversionQueue_.empty()) {
+-		pipe()->cancelRequest(conversionQueue_.front().request);
+ 		conversionQueue_.pop();
+ 	}
++	frameInfo_.clear(pipe());
+ }
+ 
+ void SimpleCameraData::tryCompleteRequest(Request *request)
+@@ -1122,6 +1127,8 @@ void SimpleCameraData::addFocusControls()
+             int32_t(controls::draft::NoiseReductionModeFast),
+             int32_t(controls::draft::NoiseReductionModeHighQuality) };
+         map[&controls::draft::NoiseReductionMode] = ControlInfo(modes, int32_t(controls::draft::NoiseReductionModeFast));
++        const Size full = sensor_->resolution();
++        map[&controls::ScalerCrop] = ControlInfo(Rectangle(full / 4), Rectangle(full), Rectangle(full));
+     }
+     if (ospreyFlashAvailable(sensor_->id())) {
+         map[&controls::draft::OspreyFlashMode] = ControlInfo(0, 3, 0);
+@@ -1962,13 +1969,18 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 				video->queueBuffer(buffer.get());
+ 	}
+ 
++	const bool restoreFocus = data->focusState_ == controls::AfStateFocused;
+ 	data->focusWindow_ = {};
+ 	data->focusMode_ = controls::AfModeAuto;
+ 	data->focusState_ = controls::AfStateIdle;
+ 	data->focusScanPosition_ = -1;
+     if (data->sensor_->model() == "s5k3m2" && data->sensor_->focusLens()) {
+         if (!data->sensor_->focusLens()->init() &&
+-            !data->sensor_->focusLens()->setFocusPosition(0)) {
++            !data->sensor_->focusLens()->setFocusPosition(restoreFocus ? data->focusBestPosition_ : 0)) {
++            if (restoreFocus) {
++                data->focusState_ = controls::AfStateFocused;
++                return 0;
++            }
+             data->focusScanPosition_ = 0;
+             data->focusBestPosition_ = 0;
+             data->focusBestScore_ = -1;
+@@ -1997,6 +2009,10 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ 							 &DelayedControls::applyControls);
+ 	}
+ 
++	// Stop raw capture before draining ISP workers and returning request buffers.
++	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
++	video->streamOff();
++
+ 	if (data->useConversion_) {
+ 		if (data->converter_)
+ 			data->converter_->stop();
+@@ -2007,12 +2023,8 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ 	if (data->sensor_->model() == "s5k3m2" && data->sensor_->focusLens()) {
+ 		data->sensor_->focusLens()->close();
+ 	}
+-	video->streamOff();
+ 	video->releaseBuffers();
+ 
+-	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
+-
+-	data->frameInfo_.clear();
+ 	data->clearIncompleteRequests();
+ 	data->conversionBuffers_.clear();
+ 
+@@ -2023,6 +2035,22 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
+ 	data->focusControls(request->controls());
++	if (data->swIsp_ && (data->sensor_->model() == "s5k3m2" || data->sensor_->model() == "s5k5e2")) {
++		const Size full = data->sensor_->resolution();
++		Rectangle crop = request->controls().get(controls::ScalerCrop).value_or(Rectangle(full));
++		crop.width = std::clamp(crop.width, full.width / 4, full.width);
++		crop.height = std::clamp(crop.height, full.height / 4, full.height);
++		crop.x = (full.width - crop.width) / 2;
++		crop.y = (full.height - crop.height) / 2;
++		request->_d()->metadata().set(controls::ScalerCrop, crop);
++		// Debayer output can be a binned sensor mode; translate the active-array crop.
++		const Size output = data->streams_[0].configuration().size;
++		request->controls().set(controls::ScalerCrop, Rectangle(
++			crop.x * output.width / full.width,
++			crop.y * output.height / full.height,
++			crop.width * output.width / full.width,
++			crop.height * output.height / full.height));
++	}
+ 	int ret;
+ 
+ 	std::map<const Stream *, FrameBuffer *> buffers;
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index d13d2fd..5e024e7 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -1202,8 +1202,26 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 				}
+ 			}
+ 			if (metadata.status != FrameMetadata::FrameError) {
+-				memcpy(planes[0].data(), y, ySize);
+-				memcpy(planes.size() == 1 ? planes[0].data() + ySize : planes[1].data(), uv, uvSize);
++				uint8_t *dstY = planes[0].data();
++				uint8_t *dstUV = planes.size() == 1 ? dstY + ySize : planes[1].data();
++				const Rectangle full(0, 0, window_.width, window_.height);
++				Rectangle crop = output->request() ?
++					output->request()->controls().get(controls::ScalerCrop).value_or(full) : full;
++				crop = crop.boundedTo(full);
++				crop.x &= ~1; crop.y &= ~1;
++				crop.width &= ~1U; crop.height &= ~1U;
++				if (crop.width < 2 || crop.height < 2) {
++					metadata.status = FrameMetadata::FrameError;
++				} else if (crop != full) {
++					ret = libyuv::NV12Scale(y + crop.y * nv12Stride_ + crop.x, nv12Stride_,
++						uv + (crop.y / 2) * nv12Stride_ + crop.x, nv12Stride_,
++						crop.width, crop.height, dstY, nv12Stride_, dstUV, nv12Stride_,
++						window_.width, window_.height, libyuv::kFilterBilinear);
++					if (ret) metadata.status = FrameMetadata::FrameError;
++				} else {
++					memcpy(dstY, y, ySize);
++					memcpy(dstUV, uv, uvSize);
++				}
+ 			}
+ 		}
+ 	}

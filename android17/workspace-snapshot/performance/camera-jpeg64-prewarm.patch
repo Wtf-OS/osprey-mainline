@@ -1,0 +1,166 @@
+--- a/src/android/post_processor.h
++++ b/src/android/post_processor.h
+@@ -25,6 +25,9 @@
+ 
+ 	virtual ~PostProcessor() = default;
+ 
++	virtual void start() {}
++	virtual void stop() {}
++
+ 	virtual int configure(const libcamera::StreamConfiguration &inCfg,
+ 			      const libcamera::StreamConfiguration &outCfg) = 0;
+ 	virtual void process(Camera3RequestDescriptor::StreamBuffer *streamBuffer) = 0;
+--- a/src/android/jpeg/encoder.h
++++ b/src/android/jpeg/encoder.h
+@@ -19,6 +19,9 @@
+ public:
+ 	virtual ~Encoder() = default;
+ 
++	virtual void start() {}
++	virtual void stop() {}
++
+ 	virtual int configure(const libcamera::StreamConfiguration &cfg) = 0;
+ 	virtual int encode(Camera3RequestDescriptor::StreamBuffer *buffer,
+ 			   std::span<const uint8_t> exifData,
+--- a/src/android/jpeg/encoder_libjpeg.h
++++ b/src/android/jpeg/encoder_libjpeg.h
+@@ -10,6 +10,9 @@
+ #include "encoder.h"
+ 
+ #include <vector>
++#include <memory>
++#include "jpeg64/jpeg64-protocol.h"
++namespace rawabi { template<typename Request, typename Reply> class ClientT; }
+ #include <limits>
+ 
+ #include "libcamera/internal/formats.h"
+@@ -21,6 +24,8 @@
+ public:
+ 	EncoderLibJpeg(size_t maxJpegBufferSize = std::numeric_limits<size_t>::max());
+ 	~EncoderLibJpeg();
++	void start() override;
++	void stop() override;
+ 
+ 	int configure(const libcamera::StreamConfiguration &cfg) override;
+ 	int encode(Camera3RequestDescriptor::StreamBuffer *buffer,
+@@ -46,6 +51,7 @@
+ 	size_t maxJpegBufferSize_;
+ 
+ 	unsigned int strides_[2];
++	std::unique_ptr<rawabi::ClientT<jpegabi::Request, jpegabi::Reply>> jpeg64Client_;
+ 	bool raw420_ = false;
+ 	bool limitedRange_ = false;
+ 	bool nv_;
+--- a/src/android/jpeg/encoder_libjpeg.cpp
++++ b/src/android/jpeg/encoder_libjpeg.cpp
+@@ -402,6 +402,25 @@
+ 	return 0;
+ }
+ 
++void EncoderLibJpeg::start()
++{
++    if (!raw420_ || size_t(compress_.image_width) * compress_.image_height <= 4000000 ||
++        access("/vendor/bin/libcamera/jpeg64_worker", X_OK))
++        return;
++    // Start on the existing postprocessor thread while the sensor is being configured.
++    jpeg64Client_ = std::make_unique<rawabi::ClientT<jpegabi::Request, jpegabi::Reply>>();
++    if (int error = jpeg64Client_->start("/vendor/bin/libcamera/jpeg64_worker")) {
++        LOG(JPEG, Warning) << "JPEG64 prepare failed: " << error;
++        jpeg64Client_.reset();
++    }
++}
++
++void EncoderLibJpeg::stop()
++{
++    // Process notifications and shutdown stay on the thread that started the helper.
++    jpeg64Client_.reset();
++}
++
+ int EncoderLibJpeg::encode(Camera3RequestDescriptor::StreamBuffer *buffer,
+ 			   std::span<const uint8_t> exifData,
+ 			   unsigned int quality)
+@@ -423,8 +442,9 @@
+         !access("/vendor/bin/libcamera/jpeg64_worker", X_OK)) {
+         const int result = jpegabi::encode(*buffer->srcBuffer, target, exifData,
+                                           compress_.image_width, compress_.image_height,
+-                                          strides_[0], strides_[1], quality, nvSwap_, limitedRange_);
++                                          strides_[0], strides_[1], quality, nvSwap_, limitedRange_, jpeg64Client_.get());
+         if (result >= 0) return result;
++        jpeg64Client_.reset();
+         LOG(JPEG, Warning) << "JPEG64 fallback status=" << result;
+     }
+     return encode(frame.planes(), target, exifData, quality);
+--- a/src/android/jpeg/jpeg64/jpeg64-client.h
++++ b/src/android/jpeg/jpeg64/jpeg64-client.h
+@@ -10,7 +10,8 @@
+ namespace jpegabi {
+ inline int encode(const libcamera::FrameBuffer &input, std::span<uint8_t> destination,
+                   std::span<const uint8_t> exif, unsigned width, unsigned height,
+-                  unsigned yStride, unsigned uvStride, unsigned quality, bool swapped, bool limited)
++                  unsigned yStride, unsigned uvStride, unsigned quality, bool swapped, bool limited,
++                  rawabi::ClientT<Request, Reply> *prepared = nullptr)
+ {
+     const auto &planes = input.planes();
+     if (planes.size() != 2 || destination.size() > 32 * 1024 * 1024 || exif.size() > 65533)
+@@ -39,8 +40,10 @@
+     const auto cleanup = libcamera::utils::scope_exit{[&]() { munmap(mapping, sharedSize); }};
+     auto *bytes = static_cast<uint8_t *>(mapping);
+     if (!exif.empty()) memcpy(bytes, exif.data(), exif.size());
+-    rawabi::ClientT<Request, Reply> client;
+-    if (const int error = client.start("/vendor/bin/libcamera/jpeg64_worker")) return error;
++    rawabi::ClientT<Request, Reply> local;
++    auto &client = prepared ? *prepared : local;
++    if (!prepared)
++        if (const int error = client.start("/vendor/bin/libcamera/jpeg64_worker")) return error;
+     const int descriptors[]{planes[0].fd.get(), shared.get()};
+     Reply reply;
+     const auto result = client.render(request, descriptors, 2000, &reply);
+--- a/src/android/jpeg/post_processor_jpeg.h
++++ b/src/android/jpeg/post_processor_jpeg.h
+@@ -21,6 +21,8 @@
+ {
+ public:
+ 	PostProcessorJpeg(CameraDevice *const device);
++	void start() override;
++	void stop() override;
+ 
+ 	int configure(const libcamera::StreamConfiguration &incfg,
+ 		      const libcamera::StreamConfiguration &outcfg) override;
+--- a/src/android/jpeg/post_processor_jpeg.cpp
++++ b/src/android/jpeg/post_processor_jpeg.cpp
+@@ -59,6 +59,16 @@
+ #endif
+ 
+ 	return encoder_->configure(inCfg);
++}
++
++void PostProcessorJpeg::start()
++{
++	encoder_->start();
++}
++
++void PostProcessorJpeg::stop()
++{
++	encoder_->stop();
+ }
+ 
+ int PostProcessorJpeg::generateThumbnail(const FrameBuffer &source,
+--- a/src/android/camera_stream.cpp
++++ b/src/android/camera_stream.cpp
+@@ -324,6 +324,7 @@
+ 
+ void CameraStream::PostProcessorWorker::run()
+ {
++	postProcessor_->start();
+ 	MutexLocker locker(mutex_);
+ 
+ 	while (1) {
+@@ -357,6 +358,8 @@
+ 		locker.lock();
+ 		state_ = State::Stopped;
+ 	}
++	locker.unlock();
++	postProcessor_->stop();
+ }
+ 
+ void CameraStream::PostProcessorWorker::flush()

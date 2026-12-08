@@ -1,0 +1,27 @@
+/dts-v1/;
+/plugin/;
+// Numeric phandles are specific to the verified v7 DTB, not a portable overlay.
+/ {
+    fragment@0 {
+        target-path = "/soc@0/spi@78b7000";
+        __overlay__ {
+            status = "okay";
+            cs-gpios = <0x49 10 1>;
+            #address-cells = <1>;
+            #size-cells = <0>;
+            sensorhub@0 {
+                compatible = "motorola,stml0xx-accel";
+                reg = <0>;
+                spi-max-frequency = <4000000>;
+                ready-gpios = <0x49 4 0>;
+                ack-gpios = <0x49 38 0>;
+                reset-gpios = <0x49 120 0>;
+                boot-gpios = <0x49 121 0>;
+                wake-gpios = <0x49 116 0>;
+                wakeirq-gpios = <0x49 52 0>;
+                sensor1-supply = <0x50>;
+                sensor2-supply = <0x5d>;
+            };
+        };
+    };
+};

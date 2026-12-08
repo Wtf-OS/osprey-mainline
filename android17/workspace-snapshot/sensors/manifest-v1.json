@@ -1,0 +1,16 @@
+{
+  "base_boot_sha256": "55ce1b445491efbd7dee2ad111ecfab609b072038969833c925f43e140823219",
+  "boot_sha256": "31b92991c6b2dc2c7094ed240a922c99b23fef0341f5eef9f0771ef4cabdfc56",
+  "change": "Enable SPI3 and Osprey STML0xx wiring; identical kernel and lk2nd",
+  "module_sha256": "70cba16cfeaae3a3c4c5537f070f2a03a57980f535e9889baad4772c66f073b3",
+  "assets": {
+    "system/vendor/bin/hw/android.hardware.sensors-service.osprey": "de378f55ef947c2d168301eac0efb58ce609ed27557a038bb41a38dba2addfc8",
+    "system/vendor/etc/init/sensors-osprey.rc": "d0bf3a542cf149e48c72ff86a5922408dc9fd3cf050a21f17d4badad687d8b2a",
+    "system/vendor/etc/vintf/manifest/sensors-osprey.xml": "3f839693e93cfb59c991544c52d2f3eb208104b3ad12df827e75e0d9c0580997",
+    "system/vendor/etc/permissions/android.hardware.sensor.accelerometer.xml": "03a2f333ebc3f5441647091b5a116086208202488cf2a12090544e3d548a619b",
+    "system/vendor/lib/modules/stml0xx-accel.ko": "70cba16cfeaae3a3c4c5537f070f2a03a57980f535e9889baad4772c66f073b3",
+    "system/vendor/bin/osprey-hardware.sh": "5615f5912c394ca563e8b5fed0b95e378258973df68434997c3287cb35416b15",
+    "system/product/overlay/OspreyMainlineFrameworkOverlay.apk": "b67d731a1445a3c253258c088507311149d510bed82a3ef00a47436310e37fe8",
+    "boot.img": "31b92991c6b2dc2c7094ed240a922c99b23fef0341f5eef9f0771ef4cabdfc56"
+  }
+}

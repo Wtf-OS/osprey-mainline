@@ -1,0 +1,16 @@
+diff --git a/android/app/src/com/android/bluetooth/le_scan/ScanController.java b/android/app/src/com/android/bluetooth/le_scan/ScanController.java
+index 36d02759..cf737a86 100644
+--- a/android/app/src/com/android/bluetooth/le_scan/ScanController.java
++++ b/android/app/src/com/android/bluetooth/le_scan/ScanController.java
+@@ -372,8 +372,10 @@ public class ScanController {
+             final ScanSettings settings = client.getSettings();
+             final byte[] scanRecordData;
+             boolean isScanResponse = (eventType & ET_SCAN_RESPONSE_MASK) != 0;
++            // Legacy advertisers may update service data without another SCAN_RSP.
+             boolean requiresScanResponse =
+-                    (eventType & ET_SCANNABLE_MASK) != 0
++                    !settings.getLegacy()
++                            && (eventType & ET_SCANNABLE_MASK) != 0
+                             && !isScanResponse
+                             && !mIsMsftAdvMonitorEnabled;
+ 

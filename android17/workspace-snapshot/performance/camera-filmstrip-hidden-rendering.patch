@@ -1,0 +1,83 @@
+--- a/src/com/android/camera/widget/FilmstripView.java
++++ b/src/com/android/camera/widget/FilmstripView.java
+@@ -148,6 +148,7 @@
+      */
+     private static class ViewItem {
+         private static enum RenderSize {
++            NONE,
+             TINY,
+             THUMBNAIL,
+             FULL_RES
+@@ -201,7 +202,18 @@
+             renderTiny();
+         }
+ 
++        public void suspendRendering() {
++            if (mRenderSize != RenderSize.NONE) {
++                mRenderSize = RenderSize.NONE;
++                mData.recycle(mView);
++            }
++        }
++
+         public void renderTiny() {
++            if (!mFilmstrip.isShown()) {
++                suspendRendering();
++                return;
++            }
+             if (mRenderSize != RenderSize.TINY) {
+                 mRenderSize = RenderSize.TINY;
+ 
+@@ -211,6 +223,10 @@
+         }
+ 
+         public void renderThumbnail() {
++            if (!mFilmstrip.isShown()) {
++                suspendRendering();
++                return;
++            }
+             if (mRenderSize != RenderSize.THUMBNAIL) {
+                 mRenderSize = RenderSize.THUMBNAIL;
+ 
+@@ -220,6 +236,10 @@
+         }
+ 
+         public void renderFullRes() {
++            if (!mFilmstrip.isShown()) {
++                suspendRendering();
++                return;
++            }
+             if (mRenderSize != RenderSize.FULL_RES) {
+                 mRenderSize = RenderSize.FULL_RES;
+ 
+@@ -853,6 +873,7 @@
+         }
+         ViewItem item = new ViewItem(index, v, data, this);
+         item.addViewToHierarchy();
++        if (!isShown()) item.suspendRendering();
+         return item;
+     }
+ 
+@@ -872,6 +893,23 @@
+         }
+ 
+         item.renderThumbnail();
++    }
++
++    @Override
++    protected void onVisibilityChanged(View changedView, int visibility) {
++        super.onVisibilityChanged(changedView, visibility);
++        post(() -> {
++            if (mViewItems == null) return;
++            if (isShown()) {
++                renderAllThumbnails();
++                if (inFullScreen() || inZoomView()) renderFullRes(BUFFER_CENTER);
++            } else {
++                // The camera keeps this gallery hidden while capturing.
++                for (ViewItem item : mViewItems) {
++                    if (item != null) item.suspendRendering();
++                }
++            }
++        });
+     }
+ 
+     private void renderAllThumbnails() {

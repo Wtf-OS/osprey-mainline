@@ -1,0 +1,79 @@
+--- a/packages/apps/Camera2/src/com/android/camera/one/v2/OneCameraImpl.java
++++ b/packages/apps/Camera2/src/com/android/camera/one/v2/OneCameraImpl.java
+@@ -92,13 +92,15 @@
+     private static class InFlightCapture {
+         final PhotoCaptureParameters parameters;
+         final CaptureSession session;
++        final CaptureRequest request;
+         Image image;
+         TotalCaptureResult totalCaptureResult;
+ 
+         public InFlightCapture(PhotoCaptureParameters parameters,
+-                CaptureSession session) {
++                CaptureSession session, CaptureRequest request) {
+             this.parameters = parameters;
+             this.session = session;
++            this.request = request;
+         }
+ 
+         /** Set the image once it's been received. */
+@@ -216,14 +218,13 @@
+                 @Override
+                 public void onCaptureFailed(CameraCaptureSession session, CaptureRequest request,
+                         android.hardware.camera2.CaptureFailure failure) {
+-                    if (request.getTag() != RequestTag.CAPTURE) return;
+-                    synchronized (mCaptureQueue) {
+-                        if (mCaptureQueue.isEmpty()) return;
+-                        InFlightCapture capture = mCaptureQueue.removeFirst();
+-                        if (capture.image != null) capture.image.close();
+-                        capture.parameters.callback.onPictureTakingFailed();
+-                    }
+-                    restorePreview();
++                    failCapture(request);
++                }
++
++                @Override
++                public void onCaptureBufferLost(CameraCaptureSession session, CaptureRequest request,
++                        Surface target, long frameNumber) {
++                    if (target == mCaptureImageReader.getSurface()) failCapture(request);
+                 }
+ 
+                 // AF state information is sometimes available 1 frame before
+@@ -260,7 +261,8 @@
+                         // complete, store the image on disk.
+                         InFlightCapture capture = null;
+                         synchronized (mCaptureQueue) {
+-                            if (mCaptureQueue.isEmpty()) return;
++                            if (mCaptureQueue.isEmpty()
++                                    || mCaptureQueue.getFirst().request != request) return;
+                             if (mCaptureQueue.getFirst().setCaptureResult(result)
+                                     .isCaptureComplete()) {
+                                 capture = mCaptureQueue.removeFirst();
+@@ -277,6 +279,18 @@
+     private final HandlerThread mCameraThread;
+     /** Handler of the {@link #mCameraThread}. */
+     private final Handler mCameraHandler;
++    private void failCapture(CaptureRequest request) {
++        if (request.getTag() != RequestTag.CAPTURE) return;
++        InFlightCapture capture;
++        synchronized (mCaptureQueue) {
++            if (mCaptureQueue.isEmpty() || mCaptureQueue.getFirst().request != request) return;
++            capture = mCaptureQueue.removeFirst();
++        }
++        if (capture.image != null) capture.image.close();
++        capture.parameters.callback.onPictureTakingFailed();
++        restorePreview();
++    }
++
+     /** The characteristics of this camera. */
+     private final CameraCharacteristics mCharacteristics;
+     private final LinearScale mLensRange;
+@@ -499,7 +513,7 @@
+             }
+ 
+             synchronized (mCaptureQueue) {
+-                mCaptureQueue.add(new InFlightCapture(params, session));
++                mCaptureQueue.add(new InFlightCapture(params, session, request));
+             }
+             mCaptureSession.capture(request, mCaptureCallback, mCameraHandler);
+         } catch (CameraAccessException | IllegalStateException e) {

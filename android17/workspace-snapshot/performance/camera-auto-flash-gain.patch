@@ -1,0 +1,15 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1022,9 +1022,9 @@
+                 !sensor_->sensorInfo(&info) && info.pixelRate) {
+                 const double exposureUs = values.get(V4L2_CID_EXPOSURE).get<int32_t>() *
+                     double(info.minLineLength) * 1000000.0 / info.pixelRate;
+-                // S5K3M2 analogue gain is Q5. ponytail: initial 40 ms exposure-load
+-                // cutoff; tune against dark/bright scenes before adding a preflash AE loop.
+-                const double gain = values.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>() / 32.0;
++                // V4L2 reports the multiplier; the driver applies Q5 only to the register.
++                // shortcut: 40 ms exposure-load cutoff; calibrate with a preflash AE loop.
++                const double gain = values.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>();
+                 autoFlash = exposureUs * gain > 40000.0;
+             }
+         }

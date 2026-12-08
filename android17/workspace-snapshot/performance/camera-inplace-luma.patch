@@ -1,0 +1,32 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -689,7 +689,9 @@
+ 		outputConfig_.stride = outputCfg.size.width * 4;
+ 		rgbBuffer_.resize(outputConfig_.stride * outputCfg.size.height);
+ 		nv12Buffer_.resize(nv12Stride_ * (outputCfg.size.height + (outputCfg.size.height + 1) / 2));
+-		chromaBuffer_.resize((chromaDenoise_ || lumaDenoise_) ? nv12Stride_ * outputCfg.size.height : 0);
++		const size_t chromaWidth = (outputCfg.size.width / 2 + 1) / 2;
++		const size_t chromaHeight = (outputCfg.size.height + 3) / 4;
++		chromaBuffer_.resize(chromaDenoise_ ? chromaWidth * chromaHeight * 2 : 0);
+ 	} else {
+ 		rgbBuffer_.clear();
+ 		nv12Buffer_.clear();
+@@ -1178,9 +1180,8 @@
+ 				const int halfWidth = (width + 1) / 2, halfHeight = (height + 1) / 2;
+ 				const size_t smallSize = halfWidth * halfHeight;
+ 				if (rgbBuffer_.size() >= smallSize + ySize) {
+-					uint8_t *original = chromaBuffer_.data();
++					uint8_t *original = y;
+ 					uint8_t *small = rgbBuffer_.data(), *smooth = small + smallSize;
+-					memcpy(original, y, ySize);
+ 					ret = libyuv::ScalePlane(original, nv12Stride_, width, height,
+ 								 small, halfWidth, halfWidth, halfHeight, libyuv::kFilterBox);
+ 					if (!ret)
+@@ -1197,7 +1198,6 @@
+ 									original[i] = smooth[i];
+ 							}
+ 						}
+-						memcpy(y, original, ySize);
+ 					}
+ 				}
+ 			}

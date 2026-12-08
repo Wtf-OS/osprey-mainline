@@ -1,0 +1,66 @@
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -990,7 +990,20 @@
+ 	else
+ 		process4(frame, src, dst);
+ 
++	int ret = 0;
++	if (debayer_->nv12Output_ && yStart_ < yEnd_) {
++		const size_t stride = debayer_->nv12Stride_;
++		uint8_t *y = debayer_->nv12Buffer_.data() + yStart_ * stride;
++		uint8_t *uv = debayer_->nv12Buffer_.data() + window.height * stride + (yStart_ / 2) * stride;
++		// Bayer-aligned bands own complete UV rows; reuse the existing workers.
++		ret = colourToNv12(dst, debayer_->outputConfig_.stride,
++				   y, stride, uv, stride, window.width, yEnd_ - yStart_,
++				   debayer_->colourBoost_);
++	}
++
+ 	debayer_->workPendingMutex_.lock();
++	if (ret)
++		debayer_->conversionResult_ = ret;
+ 	debayer_->workPending_ &= ~(1 << threadIndex_);
+ 	debayer_->workPendingMutex_.unlock();
+ 	debayer_->workPendingCv_.notify_one();
+@@ -1238,6 +1251,7 @@
+ 
+ 	workPendingMutex_.lock();
+ 	workPending_ = (1 << threads_.size()) - 1;
++	conversionResult_ = 0;
+ 	workPendingMutex_.unlock();
+ 
+ 	for (auto &thread : threads_)
+@@ -1246,11 +1260,13 @@
+ 				     in.planes()[0].data(),
+ 				     nv12Output_ ? rgbBuffer_.data() : out.planes()[0].data());
+ 
++	int conversionResult;
+ 	{
+ 		MutexLocker locker(workPendingMutex_);
+ 		workPendingCv_.wait(locker, [&]() LIBCAMERA_TSA_REQUIRES(workPendingMutex_) {
+ 			return workPending_ == 0;
+ 		});
++		conversionResult = conversionResult_;
+ 	}
+ 
+     const int noiseMode = output->request() ?
+@@ -1280,9 +1296,7 @@
+ 					std::fill(uv + row * nv12Stride_ + uvWidth,
+ 						  uv + (row + 1) * nv12Stride_, 128);
+ 			/* DRM XRGB8888 stores B,G,R,X bytes, matching libyuv ARGB. */
+-			int ret = colourToNv12(rgbBuffer_.data(), outputConfig_.stride,
+-						 y, nv12Stride_, uv, nv12Stride_,
+-						 window_.width, window_.height, colourBoost_);
++			int ret = conversionResult;
+ 			if (ret)
+ 				metadata.status = FrameMetadata::FrameError;
+ 			else if (chromaDenoise_ && noiseMode != controls::draft::NoiseReductionModeOff) {
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -170,6 +170,7 @@
+ 	static constexpr unsigned int kDefaultThreads = 2;
+ 
+ 	unsigned int workPending_ LIBCAMERA_TSA_GUARDED_BY(workPendingMutex_);
++	int conversionResult_ LIBCAMERA_TSA_GUARDED_BY(workPendingMutex_);
+ 	Mutex workPendingMutex_;
+ 	ConditionVariable workPendingCv_;
+ 	std::vector<std::unique_ptr<DebayerCpuThread>> threads_;

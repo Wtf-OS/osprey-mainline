@@ -1,0 +1,1156 @@
+--- installed
++++ qdsp6-source
+@@ -166,7 +166,7 @@
+ 	gpio-keys {
+ 		compatible = "gpio-keys";
+ 		label = "GPIO Buttons";
+-		pinctrl-0 = <0xb8>;
++		pinctrl-0 = <0xba>;
+ 		pinctrl-names = "default";
+ 
+ 		volume-up-button {
+@@ -292,7 +292,7 @@
+ 		enable-active-high;
+ 		gpio = <0x4a 0x24 0x00>;
+ 		phandle = <0x5a>;
+-		pinctrl-0 = <0xbb>;
++		pinctrl-0 = <0xbd>;
+ 		pinctrl-names = "default";
+ 		regulator-boot-on;
+ 		regulator-name = "vddio_panel";
+@@ -303,12 +303,12 @@
+ 		compatible = "regulator-fixed";
+ 		enable-active-high;
+ 		gpio = <0x4a 0x72 0x00>;
+-		phandle = <0x93>;
+-		pinctrl-0 = <0xbc>;
++		phandle = <0x95>;
++		pinctrl-0 = <0xbe>;
+ 		pinctrl-names = "default";
+ 		regulator-name = "touch_vdda";
+ 		startup-delay-us = <0x12c>;
+-		vin-supply = <0xbd>;
++		vin-supply = <0xbf>;
+ 	};
+ 
+ 	remoteproc {
+@@ -363,7 +363,7 @@
+ 
+ 						opp6 {
+ 							opp-level = <0x06>;
+-							phandle = <0xb1>;
++							phandle = <0xb3>;
+ 						};
+ 					};
+ 				};
+@@ -384,7 +384,7 @@
+ 					};
+ 
+ 					l11 {
+-						phandle = <0x85>;
++						phandle = <0x87>;
+ 						regulator-allow-set-load;
+ 						regulator-max-microvolt = <0x2d0370>;
+ 						regulator-min-microvolt = <0x2d0370>;
+@@ -392,7 +392,7 @@
+ 					};
+ 
+ 					l12 {
+-						phandle = <0x86>;
++						phandle = <0x88>;
+ 						regulator-max-microvolt = <0x2d0370>;
+ 						regulator-min-microvolt = <0x1b7740>;
+ 					};
+@@ -410,7 +410,7 @@
+ 					};
+ 
+ 					l16 {
+-						phandle = <0xbd>;
++						phandle = <0xbf>;
+ 						regulator-max-microvolt = <0x325aa0>;
+ 						regulator-min-microvolt = <0x2f4d60>;
+ 					};
+@@ -455,13 +455,13 @@
+ 					};
+ 
+ 					l8 {
+-						phandle = <0x81>;
++						phandle = <0x83>;
+ 						regulator-max-microvolt = <0x2c4020>;
+ 						regulator-min-microvolt = <0x2c4020>;
+ 					};
+ 
+ 					l9 {
+-						phandle = <0xae>;
++						phandle = <0xb0>;
+ 						regulator-max-microvolt = <0x325aa0>;
+ 						regulator-min-microvolt = <0x325aa0>;
+ 					};
+@@ -580,7 +580,7 @@
+ 			alignment = <0x00 0x100000>;
+ 			alloc-ranges = <0x00 0x86800000 0x00 0x8000000>;
+ 			no-map;
+-			phandle = <0xaa>;
++			phandle = <0xac>;
+ 			size = <0x00 0x600000>;
+ 			status = "okay";
+ 		};
+@@ -618,14 +618,14 @@
+ 
+ 		master-kernel {
+ 			#qcom,smem-state-cells = <0x01>;
+-			phandle = <0xac>;
++			phandle = <0xae>;
+ 			qcom,entry-name = "master-kernel";
+ 		};
+ 
+ 		slave-kernel {
+ 			#interrupt-cells = <0x02>;
+ 			interrupt-controller;
+-			phandle = <0xab>;
++			phandle = <0xad>;
+ 			qcom,entry-name = "slave-kernel";
+ 		};
+ 	};
+@@ -669,7 +669,7 @@
+ 			clock-names = "ahbix-clk", "mclk";
+ 			clocks = <0x14 0x9a 0x14 0x9f>;
+ 			compatible = "qcom,msm8916-wcd-digital-codec";
+-			phandle = <0x7d>;
++			phandle = <0x7f>;
+ 			reg = <0x771c000 0x400>;
+ 			status = "okay";
+ 		};
+@@ -683,10 +683,9 @@
+ 			compatible = "qcom,apq8016-lpass-cpu";
+ 			interrupt-names = "lpass-irq-lpaif";
+ 			interrupts = <0x00 0xa0 0x04>;
+-			phandle = <0x7c>;
+ 			reg = <0x7708000 0x10000>;
+ 			reg-names = "lpass-lpaif";
+-			status = "okay";
++			status = "reserved";
+ 		};
+ 
+ 		camss@1b0ac00 {
+@@ -835,7 +834,7 @@
+ 			clock-names = "xo";
+ 			clocks = <0x1c>;
+ 			compatible = "qcom,msm8916-a53pll";
+-			phandle = <0xb0>;
++			phandle = <0xb2>;
+ 			reg = <0xb016000 0x40>;
+ 		};
+ 
+@@ -1069,7 +1068,7 @@
+ 			clocks = <0x14 0x36>;
+ 			compatible = "qcom,bam-v1.7.0";
+ 			interrupts = <0x00 0xee 0x04>;
+-			phandle = <0x89>;
++			phandle = <0x8b>;
+ 			qcom,controlled-remotely;
+ 			qcom,ee = <0x00>;
+ 			reg = <0x7884000 0x23000>;
+@@ -1323,7 +1322,7 @@
+ 			interrupts = <0x00 0x21 0x04>;
+ 			iommus = <0x68 0x01 0x68 0x02>;
+ 			operating-points-v2 = <0x67>;
+-			phandle = <0xb6>;
++			phandle = <0xb8>;
+ 			power-domains = <0x14 0x05>;
+ 			reg = <0x1c00000 0x20000>;
+ 			reg-names = "kgsl_3d0_reg_memory";
+@@ -1357,10 +1356,10 @@
+ 			clocks = <0x14 0x38 0x14 0x36>;
+ 			compatible = "qcom,i2c-qup-v2.2.1";
+ 			dma-names = "tx", "rx";
+-			dmas = <0x89 0x04 0x89 0x05>;
++			dmas = <0x8b 0x04 0x8b 0x05>;
+ 			interrupts = <0x00 0x5f 0x04>;
+-			pinctrl-0 = <0x8a>;
+-			pinctrl-1 = <0x8b>;
++			pinctrl-0 = <0x8c>;
++			pinctrl-1 = <0x8d>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x78b5000 0x500>;
+ 			status = "okay";
+@@ -1373,21 +1372,21 @@
+ 				maxim,over-heat-temp = <0x258>;
+ 				maxim,over-volt = <0x1194>;
+ 				maxim,rsns-microohm = <0x2710>;
+-				pinctrl-0 = <0x8c>;
++				pinctrl-0 = <0x8e>;
+ 				pinctrl-names = "default";
+-				power-supplies = <0x8d>;
++				power-supplies = <0x8f>;
+ 				reg = <0x36>;
+ 			};
+ 
+ 			charger@6b {
+ 				compatible = "fairchild,fan54046-monitor";
+-				phandle = <0x8d>;
++				phandle = <0x8f>;
+ 				reg = <0x6b>;
+ 			};
+ 
+ 			regulator@3e {
+ 				compatible = "ti,tps65132";
+-				pinctrl-0 = <0x8e>;
++				pinctrl-0 = <0x90>;
+ 				pinctrl-names = "default";
+ 				reg = <0x3e>;
+ 
+@@ -1418,10 +1417,10 @@
+ 			clocks = <0x14 0x3a 0x14 0x36>;
+ 			compatible = "qcom,i2c-qup-v2.2.1";
+ 			dma-names = "tx", "rx";
+-			dmas = <0x89 0x06 0x89 0x07>;
++			dmas = <0x8b 0x06 0x8b 0x07>;
+ 			interrupts = <0x00 0x60 0x04>;
+-			pinctrl-0 = <0x91>;
+-			pinctrl-1 = <0x92>;
++			pinctrl-0 = <0x93>;
++			pinctrl-1 = <0x94>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x78b6000 0x500>;
+ 			status = "okay";
+@@ -1431,11 +1430,11 @@
+ 				#size-cells = <0x00>;
+ 				compatible = "syna,rmi4-i2c";
+ 				interrupts-extended = <0x4a 0x15 0x02>;
+-				pinctrl-0 = <0x94>;
++				pinctrl-0 = <0x96>;
+ 				pinctrl-names = "default";
+ 				reg = <0x20>;
+ 				syna,startup-delay-ms = <0x64>;
+-				vdd-supply = <0x93>;
++				vdd-supply = <0x95>;
+ 				vio-supply = <0x53>;
+ 
+ 				rmi4-f01@1 {
+@@ -1457,10 +1456,10 @@
+ 			clocks = <0x14 0x3c 0x14 0x36>;
+ 			compatible = "qcom,i2c-qup-v2.2.1";
+ 			dma-names = "tx", "rx";
+-			dmas = <0x89 0x08 0x89 0x09>;
++			dmas = <0x8b 0x08 0x8b 0x09>;
+ 			interrupts = <0x00 0x61 0x04>;
+-			pinctrl-0 = <0x97>;
+-			pinctrl-1 = <0x98>;
++			pinctrl-0 = <0x99>;
++			pinctrl-1 = <0x9a>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x78b7000 0x500>;
+ 			status = "disabled";
+@@ -1473,10 +1472,10 @@
+ 			clocks = <0x14 0x3e 0x14 0x36>;
+ 			compatible = "qcom,i2c-qup-v2.2.1";
+ 			dma-names = "tx", "rx";
+-			dmas = <0x89 0x0a 0x89 0x0b>;
++			dmas = <0x8b 0x0a 0x8b 0x0b>;
+ 			interrupts = <0x00 0x62 0x04>;
+-			pinctrl-0 = <0x9b>;
+-			pinctrl-1 = <0x9c>;
++			pinctrl-0 = <0x9d>;
++			pinctrl-1 = <0x9e>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x78b8000 0x500>;
+ 			status = "disabled";
+@@ -1489,10 +1488,10 @@
+ 			clocks = <0x14 0x40 0x14 0x36>;
+ 			compatible = "qcom,i2c-qup-v2.2.1";
+ 			dma-names = "tx", "rx";
+-			dmas = <0x89 0x0c 0x89 0x0d>;
++			dmas = <0x8b 0x0c 0x8b 0x0d>;
+ 			interrupts = <0x00 0x63 0x04>;
+-			pinctrl-0 = <0x9f>;
+-			pinctrl-1 = <0xa0>;
++			pinctrl-0 = <0xa1>;
++			pinctrl-1 = <0xa2>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x78b9000 0x500>;
+ 			status = "disabled";
+@@ -1505,10 +1504,10 @@
+ 			clocks = <0x14 0x42 0x14 0x36>;
+ 			compatible = "qcom,i2c-qup-v2.2.1";
+ 			dma-names = "tx", "rx";
+-			dmas = <0x89 0x0e 0x89 0x0f>;
++			dmas = <0x8b 0x0e 0x8b 0x0f>;
+ 			interrupts = <0x00 0x64 0x04>;
+-			pinctrl-0 = <0xa3>;
+-			pinctrl-1 = <0xa4>;
++			pinctrl-0 = <0xa5>;
++			pinctrl-1 = <0xa6>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x78ba000 0x500>;
+ 			status = "okay";
+@@ -1612,7 +1611,7 @@
+ 			#clock-cells = <0x00>;
+ 			#mbox-cells = <0x01>;
+ 			clock-names = "pll", "aux";
+-			clocks = <0xb0 0x14 0x01>;
++			clocks = <0xb2 0x14 0x01>;
+ 			compatible = "qcom,msm8916-apcs-kpss-global", "syscon";
+ 			phandle = <0x05>;
+ 			reg = <0xb011000 0x1000>;
+@@ -1627,14 +1626,14 @@
+ 			interrupts = <0x00 0x7b 0x04 0x00 0x8a 0x04>;
+ 			mmc-ddr-1_8v;
+ 			non-removable;
+-			pinctrl-0 = <0x7f>;
+-			pinctrl-1 = <0x80>;
++			pinctrl-0 = <0x81>;
++			pinctrl-1 = <0x82>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x7824900 0x11c 0x7824000 0x800>;
+ 			reg-names = "hc", "core";
+ 			resets = <0x14 0x24>;
+ 			status = "okay";
+-			vmmc-supply = <0x81>;
++			vmmc-supply = <0x83>;
+ 			vqmmc-supply = <0x6e>;
+ 		};
+ 
+@@ -1646,15 +1645,15 @@
+ 			compatible = "qcom,msm8916-sdhci", "qcom,sdhci-msm-v4";
+ 			interrupt-names = "hc_irq", "pwr_irq";
+ 			interrupts = <0x00 0x7d 0x04 0x00 0xdd 0x04>;
+-			pinctrl-0 = <0x82 0x83>;
+-			pinctrl-1 = <0x84 0x83>;
++			pinctrl-0 = <0x84 0x85>;
++			pinctrl-1 = <0x86 0x85>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x7864900 0x11c 0x7864000 0x800>;
+ 			reg-names = "hc", "core";
+ 			resets = <0x14 0x25>;
+ 			status = "okay";
+-			vmmc-supply = <0x85>;
+-			vqmmc-supply = <0x86>;
++			vmmc-supply = <0x87>;
++			vqmmc-supply = <0x88>;
+ 		};
+ 
+ 		pinctrl@1000000 {
+@@ -1672,7 +1671,7 @@
+ 				bias-pull-up;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0x8c>;
++				phandle = <0x8e>;
+ 				pins = "gpio49";
+ 			};
+ 
+@@ -1680,7 +1679,7 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "blsp_i2c1";
+-				phandle = <0x8a>;
++				phandle = <0x8c>;
+ 				pins = "gpio2", "gpio3";
+ 			};
+ 
+@@ -1688,7 +1687,7 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0x8b>;
++				phandle = <0x8d>;
+ 				pins = "gpio2", "gpio3";
+ 			};
+ 
+@@ -1696,7 +1695,7 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "blsp_i2c2";
+-				phandle = <0x91>;
++				phandle = <0x93>;
+ 				pins = "gpio6", "gpio7";
+ 			};
+ 
+@@ -1704,7 +1703,7 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0x92>;
++				phandle = <0x94>;
+ 				pins = "gpio6", "gpio7";
+ 			};
+ 
+@@ -1712,7 +1711,7 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "blsp_i2c3";
+-				phandle = <0x97>;
++				phandle = <0x99>;
+ 				pins = "gpio10", "gpio11";
+ 			};
+ 
+@@ -1720,7 +1719,7 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0x98>;
++				phandle = <0x9a>;
+ 				pins = "gpio10", "gpio11";
+ 			};
+ 
+@@ -1728,7 +1727,7 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "blsp_i2c4";
+-				phandle = <0x9b>;
++				phandle = <0x9d>;
+ 				pins = "gpio14", "gpio15";
+ 			};
+ 
+@@ -1736,7 +1735,7 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0x9c>;
++				phandle = <0x9e>;
+ 				pins = "gpio14", "gpio15";
+ 			};
+ 
+@@ -1744,7 +1743,7 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "blsp_i2c5";
+-				phandle = <0x9f>;
++				phandle = <0xa1>;
+ 				pins = "gpio18", "gpio19";
+ 			};
+ 
+@@ -1752,7 +1751,7 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0xa0>;
++				phandle = <0xa2>;
+ 				pins = "gpio18", "gpio19";
+ 			};
+ 
+@@ -1760,7 +1759,7 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "blsp_i2c6";
+-				phandle = <0xa3>;
++				phandle = <0xa5>;
+ 				pins = "gpio22", "gpio23";
+ 			};
+ 
+@@ -1768,12 +1767,12 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0xa4>;
++				phandle = <0xa6>;
+ 				pins = "gpio22", "gpio23";
+ 			};
+ 
+ 			blsp-spi1-default-state {
+-				phandle = <0x8f>;
++				phandle = <0x91>;
+ 
+ 				cs-pins {
+ 					bias-disable;
+@@ -1795,12 +1794,12 @@
+ 				bias-pull-down;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0x90>;
++				phandle = <0x92>;
+ 				pins = "gpio0", "gpio1", "gpio2", "gpio3";
+ 			};
+ 
+ 			blsp-spi2-default-state {
+-				phandle = <0x95>;
++				phandle = <0x97>;
+ 
+ 				cs-pins {
+ 					bias-disable;
+@@ -1822,12 +1821,12 @@
+ 				bias-pull-down;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0x96>;
++				phandle = <0x98>;
+ 				pins = "gpio4", "gpio5", "gpio6", "gpio7";
+ 			};
+ 
+ 			blsp-spi3-default-state {
+-				phandle = <0x99>;
++				phandle = <0x9b>;
+ 
+ 				cs-pins {
+ 					bias-disable;
+@@ -1849,12 +1848,12 @@
+ 				bias-pull-down;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0x9a>;
++				phandle = <0x9c>;
+ 				pins = "gpio8", "gpio9", "gpio10", "gpio11";
+ 			};
+ 
+ 			blsp-spi4-default-state {
+-				phandle = <0x9d>;
++				phandle = <0x9f>;
+ 
+ 				cs-pins {
+ 					bias-disable;
+@@ -1876,12 +1875,12 @@
+ 				bias-pull-down;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0x9e>;
++				phandle = <0xa0>;
+ 				pins = "gpio12", "gpio13", "gpio14", "gpio15";
+ 			};
+ 
+ 			blsp-spi5-default-state {
+-				phandle = <0xa1>;
++				phandle = <0xa3>;
+ 
+ 				cs-pins {
+ 					bias-disable;
+@@ -1903,12 +1902,12 @@
+ 				bias-pull-down;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0xa2>;
++				phandle = <0xa4>;
+ 				pins = "gpio16", "gpio17", "gpio18", "gpio19";
+ 			};
+ 
+ 			blsp-spi6-default-state {
+-				phandle = <0xa5>;
++				phandle = <0xa7>;
+ 
+ 				cs-pins {
+ 					bias-disable;
+@@ -1930,12 +1929,12 @@
+ 				bias-pull-down;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0xa6>;
++				phandle = <0xa8>;
+ 				pins = "gpio20", "gpio21", "gpio22", "gpio23";
+ 			};
+ 
+ 			blsp-uart1-console-default-state {
+-				phandle = <0x87>;
++				phandle = <0x89>;
+ 
+ 				rx-pins {
+ 					bias-pull-up;
+@@ -1958,7 +1957,7 @@
+ 				bias-pull-down;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0x88>;
++				phandle = <0x8a>;
+ 				pins = "gpio0", "gpio1";
+ 			};
+ 
+@@ -2096,7 +2095,7 @@
+ 				bias-pull-up;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0xb8>;
++				phandle = <0xba>;
+ 				pins = "gpio107";
+ 			};
+ 
+@@ -2212,12 +2211,12 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0xbb>;
++				phandle = <0xbd>;
+ 				pins = "gpio36";
+ 			};
+ 
+ 			sdc1-default-state {
+-				phandle = <0x7f>;
++				phandle = <0x81>;
+ 
+ 				clk-pins {
+ 					bias-disable;
+@@ -2239,7 +2238,7 @@
+ 			};
+ 
+ 			sdc1-sleep-state {
+-				phandle = <0x80>;
++				phandle = <0x82>;
+ 
+ 				clk-pins {
+ 					bias-disable;
+@@ -2264,12 +2263,12 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0x83>;
++				phandle = <0x85>;
+ 				pins = "gpio25";
+ 			};
+ 
+ 			sdc2-default-state {
+-				phandle = <0x82>;
++				phandle = <0x84>;
+ 
+ 				clk-pins {
+ 					bias-disable;
+@@ -2291,7 +2290,7 @@
+ 			};
+ 
+ 			sdc2-sleep-state {
+-				phandle = <0x84>;
++				phandle = <0x86>;
+ 
+ 				clk-pins {
+ 					bias-disable;
+@@ -2316,7 +2315,7 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0xbc>;
++				phandle = <0xbe>;
+ 				pins = "gpio114";
+ 			};
+ 
+@@ -2324,7 +2323,7 @@
+ 				bias-disable;
+ 				drive-strength = <0x02>;
+ 				function = "gpio";
+-				phandle = <0x94>;
++				phandle = <0x96>;
+ 				pins = "gpio21";
+ 			};
+ 
+@@ -2332,7 +2331,7 @@
+ 				bias-pull-up;
+ 				drive-strength = <0x08>;
+ 				function = "gpio";
+-				phandle = <0xb9>;
++				phandle = <0xbb>;
+ 				pins = "gpio91";
+ 			};
+ 
+@@ -2340,7 +2339,7 @@
+ 				bias-disable;
+ 				drive-strength = <0x08>;
+ 				function = "gpio";
+-				phandle = <0xba>;
++				phandle = <0xbc>;
+ 				pins = "gpio91";
+ 			};
+ 
+@@ -2348,7 +2347,7 @@
+ 				bias-pull-up;
+ 				drive-strength = <0x06>;
+ 				function = "wcss_wlan";
+-				phandle = <0xad>;
++				phandle = <0xaf>;
+ 				pins = "gpio40", "gpio41", "gpio42", "gpio43", "gpio44";
+ 			};
+ 		};
+@@ -2358,7 +2357,7 @@
+ 			power-domains = <0x71 0x04>;
+ 			qcom,mem-acc-high-value = <0x101>;
+ 			reg = <0xb012000 0x1000 0x1946000 0x04>;
+-			required-opps = <0xb1>;
++			required-opps = <0xb3>;
+ 
+ 			regulator {
+ 				phandle = <0x0a>;
+@@ -2561,7 +2560,7 @@
+ 					compatible = "qcom,apr-v2";
+ 					qcom,domain = <0x04>;
+ 					qcom,smd-channels = "apr_audio_svc";
+-					status = "disabled";
++					status = "okay";
+ 
+ 					apr-service@9 {
+ 						compatible = "qcom,q6mvm";
+@@ -2597,6 +2596,7 @@
+ 							#size-cells = <0x00>;
+ 							#sound-dai-cells = <0x01>;
+ 							compatible = "qcom,q6afe-dais";
++							phandle = <0x7d>;
+ 
+ 							dai@16 {
+ 								qcom,sd-lines = <0x00 0x01>;
+@@ -2619,6 +2619,7 @@
+ 							#size-cells = <0x00>;
+ 							#sound-dai-cells = <0x01>;
+ 							compatible = "qcom,q6asm-dais";
++							phandle = <0x7c>;
+ 
+ 							dai@0 {
+ 								direction = <0x02>;
+@@ -2650,6 +2651,7 @@
+ 						routing {
+ 							#sound-dai-cells = <0x00>;
+ 							compatible = "qcom,q6adm-routing";
++							phandle = <0x7e>;
+ 						};
+ 					};
+ 				};
+@@ -2673,15 +2675,15 @@
+ 		remoteproc@a204000 {
+ 			compatible = "qcom,pronto-v2-pil", "qcom,pronto";
+ 			interrupt-names = "wdog", "fatal", "ready", "handover", "stop-ack";
+-			interrupts-extended = <0x01 0x00 0x95 0x01 0xab 0x00 0x01 0xab 0x01 0x01 0xab 0x02 0x01 0xab 0x03 0x01>;
+-			memory-region = <0xaa>;
+-			phandle = <0xaf>;
+-			pinctrl-0 = <0xad>;
++			interrupts-extended = <0x01 0x00 0x95 0x01 0xad 0x00 0x01 0xad 0x01 0x01 0xad 0x02 0x01 0xad 0x03 0x01>;
++			memory-region = <0xac>;
++			phandle = <0xb1>;
++			pinctrl-0 = <0xaf>;
+ 			pinctrl-names = "default";
+ 			power-domain-names = "cx", "mx";
+ 			power-domains = <0x71 0x00 0x71 0x03>;
+ 			qcom,smem-state-names = "stop";
+-			qcom,smem-states = <0xac 0x00>;
++			qcom,smem-states = <0xae 0x00>;
+ 			reg = <0xa204000 0x2000 0xa202000 0x1000 0xa21b000 0x3000>;
+ 			reg-names = "ccu", "dxe", "pmu";
+ 			status = "okay";
+@@ -2692,7 +2694,7 @@
+ 				clocks = <0x2d 0x10>;
+ 				compatible = "qcom,wcn3620";
+ 				vdddig-supply = <0x6e>;
+-				vddpa-supply = <0xae>;
++				vddpa-supply = <0xb0>;
+ 				vddrfa-supply = <0x1e>;
+ 				vddxo-supply = <0x74>;
+ 			};
+@@ -2706,7 +2708,7 @@
+ 
+ 				wcnss {
+ 					compatible = "qcom,wcnss";
+-					qcom,mmio = <0xaf>;
++					qcom,mmio = <0xb1>;
+ 					qcom,smd-channels = "WCNSS_CTRL";
+ 
+ 					bluetooth {
+@@ -2783,8 +2785,8 @@
+ 			clocks = <0x14 0x44 0x14 0x36>;
+ 			compatible = "qcom,msm-uartdm-v1.4", "qcom,msm-uartdm";
+ 			interrupts = <0x00 0x6b 0x04>;
+-			pinctrl-0 = <0x87>;
+-			pinctrl-1 = <0x88>;
++			pinctrl-0 = <0x89>;
++			pinctrl-1 = <0x8a>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x78af000 0x200>;
+ 			status = "okay";
+@@ -2801,8 +2803,8 @@
+ 
+ 		sound@7702000 {
+ 			audio-routing = "AMIC1", "MIC BIAS External1", "AMIC3", "MIC BIAS External1";
+-			compatible = "qcom,apq8016-sbc-sndcard";
+-			model = "osprey-mainline";
++			compatible = "qcom,msm8916-qdsp6-sndcard";
++			model = "osprey-mainline-qdsp6";
+ 			pinctrl-0 = <0x7a>;
+ 			pinctrl-1 = <0x7b>;
+ 			pinctrl-names = "default", "sleep";
+@@ -2810,27 +2812,51 @@
+ 			reg-names = "mic-iomux", "spkr-iomux";
+ 			status = "okay";
+ 
+-			primary-dai-link {
+-				link-name = "WCD";
++			backend0-dai-link {
++				link-name = "Primary MI2S";
+ 
+ 				codec {
+-					sound-dai = <0x7d 0x00 0x7e 0x00>;
+-				};
++					sound-dai = <0x7f 0x00 0x80 0x00>;
++				};
++
++				cpu {
++					sound-dai = <0x7d 0x10>;
++				};
++
++				platform {
++					sound-dai = <0x7e>;
++				};
++			};
++
++			backend1-dai-link {
++				link-name = "Tertiary MI2S";
++
++				codec {
++					sound-dai = <0x7f 0x01 0x80 0x01>;
++				};
++
++				cpu {
++					sound-dai = <0x7d 0x15>;
++				};
++
++				platform {
++					sound-dai = <0x7e>;
++				};
++			};
++
++			frontend0-dai-link {
++				link-name = "MultiMedia1";
+ 
+ 				cpu {
+ 					sound-dai = <0x7c 0x00>;
+ 				};
+ 			};
+ 
+-			tertiary-dai-link {
+-				link-name = "WCD-Capture";
+-
+-				codec {
+-					sound-dai = <0x7d 0x01 0x7e 0x01>;
+-				};
++			frontend1-dai-link {
++				link-name = "MultiMedia2";
+ 
+ 				cpu {
+-					sound-dai = <0x7c 0x02>;
++					sound-dai = <0x7c 0x01>;
+ 				};
+ 			};
+ 		};
+@@ -2842,10 +2868,10 @@
+ 			clocks = <0x14 0x39 0x14 0x36>;
+ 			compatible = "qcom,spi-qup-v2.2.1";
+ 			dma-names = "tx", "rx";
+-			dmas = <0x89 0x04 0x89 0x05>;
++			dmas = <0x8b 0x04 0x8b 0x05>;
+ 			interrupts = <0x00 0x5f 0x04>;
+-			pinctrl-0 = <0x8f>;
+-			pinctrl-1 = <0x90>;
++			pinctrl-0 = <0x91>;
++			pinctrl-1 = <0x92>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x78b5000 0x500>;
+ 			status = "disabled";
+@@ -2858,10 +2884,10 @@
+ 			clocks = <0x14 0x3b 0x14 0x36>;
+ 			compatible = "qcom,spi-qup-v2.2.1";
+ 			dma-names = "tx", "rx";
+-			dmas = <0x89 0x06 0x89 0x07>;
++			dmas = <0x8b 0x06 0x8b 0x07>;
+ 			interrupts = <0x00 0x60 0x04>;
+-			pinctrl-0 = <0x95>;
+-			pinctrl-1 = <0x96>;
++			pinctrl-0 = <0x97>;
++			pinctrl-1 = <0x98>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x78b6000 0x500>;
+ 			status = "disabled";
+@@ -2875,10 +2901,10 @@
+ 			compatible = "qcom,spi-qup-v2.2.1";
+ 			cs-gpios = <0x4a 0x0a 0x01>;
+ 			dma-names = "tx", "rx";
+-			dmas = <0x89 0x08 0x89 0x09>;
++			dmas = <0x8b 0x08 0x8b 0x09>;
+ 			interrupts = <0x00 0x61 0x04>;
+-			pinctrl-0 = <0x99>;
+-			pinctrl-1 = <0x9a>;
++			pinctrl-0 = <0x9b>;
++			pinctrl-1 = <0x9c>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x78b7000 0x500>;
+ 			status = "okay";
+@@ -2905,10 +2931,10 @@
+ 			clocks = <0x14 0x3f 0x14 0x36>;
+ 			compatible = "qcom,spi-qup-v2.2.1";
+ 			dma-names = "tx", "rx";
+-			dmas = <0x89 0x0a 0x89 0x0b>;
++			dmas = <0x8b 0x0a 0x8b 0x0b>;
+ 			interrupts = <0x00 0x62 0x04>;
+-			pinctrl-0 = <0x9d>;
+-			pinctrl-1 = <0x9e>;
++			pinctrl-0 = <0x9f>;
++			pinctrl-1 = <0xa0>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x78b8000 0x500>;
+ 			status = "disabled";
+@@ -2921,10 +2947,10 @@
+ 			clocks = <0x14 0x41 0x14 0x36>;
+ 			compatible = "qcom,spi-qup-v2.2.1";
+ 			dma-names = "tx", "rx";
+-			dmas = <0x89 0x0c 0x89 0x0d>;
++			dmas = <0x8b 0x0c 0x8b 0x0d>;
+ 			interrupts = <0x00 0x63 0x04>;
+-			pinctrl-0 = <0xa1>;
+-			pinctrl-1 = <0xa2>;
++			pinctrl-0 = <0xa3>;
++			pinctrl-1 = <0xa4>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x78b9000 0x500>;
+ 			status = "disabled";
+@@ -2937,10 +2963,10 @@
+ 			clocks = <0x14 0x43 0x14 0x36>;
+ 			compatible = "qcom,spi-qup-v2.2.1";
+ 			dma-names = "tx", "rx";
+-			dmas = <0x89 0x0e 0x89 0x0f>;
++			dmas = <0x8b 0x0e 0x8b 0x0f>;
+ 			interrupts = <0x00 0x64 0x04>;
+-			pinctrl-0 = <0xa5>;
+-			pinctrl-1 = <0xa6>;
++			pinctrl-0 = <0xa7>;
++			pinctrl-1 = <0xa8>;
+ 			pinctrl-names = "default", "sleep";
+ 			reg = <0x78ba000 0x500>;
+ 			status = "disabled";
+@@ -3036,7 +3062,7 @@
+ 					disp-en-default-state {
+ 						bias-disable;
+ 						function = "normal";
+-						phandle = <0x8e>;
++						phandle = <0x90>;
+ 						pins = "gpio3", "gpio4";
+ 						power-source = <0x02>;
+ 					};
+@@ -3096,7 +3122,7 @@
+ 					interrupts = <0x00 0x24 0x00 0x01>;
+ 					io-channel-names = "thermal";
+ 					io-channels = <0x6a 0x08>;
+-					phandle = <0xb7>;
++					phandle = <0xb9>;
+ 					reg = <0x2400>;
+ 				};
+ 
+@@ -3121,7 +3147,7 @@
+ 					interrupt-names = "cdc_spk_cnp_int", "cdc_spk_clip_int", "cdc_spk_ocp_int", "mbhc_ins_rem_det1", "mbhc_but_rel_det", "mbhc_but_press_det", "mbhc_ins_rem_det", "mbhc_switch_int", "cdc_ear_ocp_int", "cdc_hphr_ocp_int", "cdc_hphl_ocp_det", "cdc_ear_cnp_int", "cdc_hphr_cnp_int", "cdc_hphl_cnp_int";
+ 					interrupt-parent = <0x6d>;
+ 					interrupts = <0x01 0xf0 0x00 0x00 0x01 0xf0 0x01 0x00 0x01 0xf0 0x02 0x00 0x01 0xf0 0x03 0x00 0x01 0xf0 0x04 0x00 0x01 0xf0 0x05 0x00 0x01 0xf0 0x06 0x00 0x01 0xf0 0x07 0x00 0x01 0xf1 0x00 0x00 0x01 0xf1 0x01 0x00 0x01 0xf1 0x02 0x00 0x01 0xf1 0x03 0x00 0x01 0xf1 0x04 0x00 0x01 0xf1 0x05 0x00>;
+-					phandle = <0x7e>;
++					phandle = <0x80>;
+ 					qcom,micbias1-ext-cap;
+ 					qcom,micbias2-ext-cap;
+ 					reg = <0xf000>;
+@@ -3190,7 +3216,7 @@
+ 			interrupts = <0x00 0xb8 0x04>;
+ 			nvmem-cell-names = "mode", "base1", "base2", "s0_p1", "s0_p2", "s1_p1", "s1_p2", "s2_p1", "s2_p2", "s4_p1", "s4_p2", "s5_p1", "s5_p2";
+ 			nvmem-cells = <0x20 0x21 0x22 0x23 0x24 0x25 0x26 0x27 0x28 0x29 0x2a 0x2b 0x2c>;
+-			phandle = <0xb2>;
++			phandle = <0xb4>;
+ 			reg = <0x4a9000 0x1000 0x4a8000 0x1000>;
+ 		};
+ 
+@@ -3280,13 +3306,13 @@
+ 			clocks = <0x14 0x85 0x14 0x86>;
+ 			compatible = "qcom,ci-hdrc";
+ 			dr_mode = "otg";
+-			extcon = <0xa8 0xa8>;
++			extcon = <0xaa 0xaa>;
+ 			hnp-disable;
+ 			interrupts = <0x00 0x86 0x04 0x00 0x8c 0x04>;
+-			phandle = <0xa9>;
++			phandle = <0xab>;
+ 			phy-names = "usb-phy";
+ 			phy_type = "ulpi";
+-			phys = <0xa7>;
++			phys = <0xa9>;
+ 			reg = <0x78d9000 0x200 0x78d9200 0x200>;
+ 			reset-names = "core";
+ 			resets = <0x14 0x22>;
+@@ -3300,11 +3326,11 @@
+ 					clock-names = "ref", "sleep";
+ 					clocks = <0x1c 0x14 0x84>;
+ 					compatible = "qcom,usb-hs-phy-msm8916", "qcom,usb-hs-phy";
+-					extcon = <0xa8>;
+-					phandle = <0xa7>;
++					extcon = <0xaa>;
++					phandle = <0xa9>;
+ 					qcom,init-seq = [00 44 00 00 00 01 00 00 00 6b 00 00 00 02 00 00 00 24 00 00 00 03 00 00 00 13];
+ 					reset-names = "phy", "por";
+-					resets = <0x14 0x23 0xa9 0x00>;
++					resets = <0x14 0x23 0xab 0x00>;
+ 					v1p8-supply = <0x74>;
+ 					v3p3-supply = <0x6f>;
+ 				};
+@@ -3328,7 +3354,7 @@
+ 
+ 		camera-thermal {
+ 			polling-delay-passive = <0xfa>;
+-			thermal-sensors = <0xb2 0x01>;
++			thermal-sensors = <0xb4 0x01>;
+ 
+ 			trips {
+ 
+@@ -3342,13 +3368,13 @@
+ 
+ 		cpu0-1-thermal {
+ 			polling-delay-passive = <0xfa>;
+-			thermal-sensors = <0xb2 0x05>;
++			thermal-sensors = <0xb4 0x05>;
+ 
+ 			cooling-maps {
+ 
+ 				map0 {
+ 					cooling-device = <0x3e 0xffffffff 0xffffffff 0x3f 0xffffffff 0xffffffff 0x40 0xffffffff 0xffffffff 0x41 0xffffffff 0xffffffff>;
+-					trip = <0xb3>;
++					trip = <0xb5>;
+ 				};
+ 			};
+ 
+@@ -3357,64 +3383,6 @@
+ 				cpu-crit {
+ 					hysteresis = <0x7d0>;
+ 					temperature = <0x1adb0>;
+-					type = "critical";
+-				};
+-
+-				trip-point0 {
+-					hysteresis = <0x7d0>;
+-					phandle = <0xb3>;
+-					temperature = <0x124f8>;
+-					type = "passive";
+-				};
+-			};
+-		};
+-
+-		cpu2-3-thermal {
+-			polling-delay-passive = <0xfa>;
+-			thermal-sensors = <0xb2 0x04>;
+-
+-			cooling-maps {
+-
+-				map0 {
+-					cooling-device = <0x3e 0xffffffff 0xffffffff 0x3f 0xffffffff 0xffffffff 0x40 0xffffffff 0xffffffff 0x41 0xffffffff 0xffffffff>;
+-					trip = <0xb4>;
+-				};
+-			};
+-
+-			trips {
+-
+-				cpu-crit {
+-					hysteresis = <0x7d0>;
+-					temperature = <0x1adb0>;
+-					type = "critical";
+-				};
+-
+-				trip-point0 {
+-					hysteresis = <0x7d0>;
+-					phandle = <0xb4>;
+-					temperature = <0x124f8>;
+-					type = "passive";
+-				};
+-			};
+-		};
+-
+-		gpu-thermal {
+-			polling-delay-passive = <0xfa>;
+-			thermal-sensors = <0xb2 0x02>;
+-
+-			cooling-maps {
+-
+-				map0 {
+-					cooling-device = <0xb6 0xffffffff 0xffffffff>;
+-					trip = <0xb5>;
+-				};
+-			};
+-
+-			trips {
+-
+-				gpu-crit {
+-					hysteresis = <0x7d0>;
+-					temperature = <0x17318>;
+ 					type = "critical";
+ 				};
+ 
+@@ -3427,9 +3395,67 @@
+ 			};
+ 		};
+ 
++		cpu2-3-thermal {
++			polling-delay-passive = <0xfa>;
++			thermal-sensors = <0xb4 0x04>;
++
++			cooling-maps {
++
++				map0 {
++					cooling-device = <0x3e 0xffffffff 0xffffffff 0x3f 0xffffffff 0xffffffff 0x40 0xffffffff 0xffffffff 0x41 0xffffffff 0xffffffff>;
++					trip = <0xb6>;
++				};
++			};
++
++			trips {
++
++				cpu-crit {
++					hysteresis = <0x7d0>;
++					temperature = <0x1adb0>;
++					type = "critical";
++				};
++
++				trip-point0 {
++					hysteresis = <0x7d0>;
++					phandle = <0xb6>;
++					temperature = <0x124f8>;
++					type = "passive";
++				};
++			};
++		};
++
++		gpu-thermal {
++			polling-delay-passive = <0xfa>;
++			thermal-sensors = <0xb4 0x02>;
++
++			cooling-maps {
++
++				map0 {
++					cooling-device = <0xb8 0xffffffff 0xffffffff>;
++					trip = <0xb7>;
++				};
++			};
++
++			trips {
++
++				gpu-crit {
++					hysteresis = <0x7d0>;
++					temperature = <0x17318>;
++					type = "critical";
++				};
++
++				trip-point0 {
++					hysteresis = <0x7d0>;
++					phandle = <0xb7>;
++					temperature = <0x124f8>;
++					type = "passive";
++				};
++			};
++		};
++
+ 		modem-thermal {
+ 			polling-delay-passive = <0xfa>;
+-			thermal-sensors = <0xb2 0x00>;
++			thermal-sensors = <0xb4 0x00>;
+ 
+ 			trips {
+ 
+@@ -3443,7 +3469,7 @@
+ 
+ 		pm8916-thermal {
+ 			polling-delay-passive = <0x64>;
+-			thermal-sensors = <0xb7>;
++			thermal-sensors = <0xb9>;
+ 
+ 			trips {
+ 
+@@ -3476,9 +3502,9 @@
+ 	usb-id {
+ 		compatible = "linux,extcon-usb-gpio";
+ 		id-gpios = <0x4a 0x5b 0x00>;
+-		phandle = <0xa8>;
+-		pinctrl-0 = <0xb9>;
+-		pinctrl-1 = <0xba>;
++		phandle = <0xaa>;
++		pinctrl-0 = <0xbb>;
++		pinctrl-1 = <0xbc>;
+ 		pinctrl-names = "default", "sleep";
+ 	};
+ };

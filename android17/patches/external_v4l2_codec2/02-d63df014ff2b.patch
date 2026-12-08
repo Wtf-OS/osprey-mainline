@@ -1,0 +1,51 @@
+From d63df014ff2b6725087b48e7a65d4b89b7558aa3 Mon Sep 17 00:00:00 2001
+From: MrBoombastic <contact@amroz.xyz>
+Date: Wed, 25 Nov 2026 13:45:55 +0100
+Subject: [PATCH] feat(service): share HAL config with the device tree
+
+Export the VINTF fragment and init rc as filegroups and add the service to
+the camera group.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Icda3605f87bf3f9c306d9f992dbac43f1160bb87
+---
+ service/Android.bp                                | 12 ++++++++++++
+ service/android.hardware.media.c2-service-v4l2.rc |  2 +-
+ 2 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/service/Android.bp b/service/Android.bp
+index 408f229..7a88eff 100644
+--- a/service/Android.bp
++++ b/service/Android.bp
+@@ -51,3 +51,15 @@ cc_binary {
+     init_rc: ["android.hardware.media.c2-service-v4l2.rc"],
+     vintf_fragments: ["android.hardware.media.c2-service-v4l2.xml"],
+ }
++
++filegroup {
++    name: "v4l2_codec2_vintf_fragment",
++    srcs: ["android.hardware.media.c2-service-v4l2.xml"],
++    visibility: ["//visibility:public"],
++}
++
++filegroup {
++    name: "v4l2_codec2_init_rc",
++    srcs: ["android.hardware.media.c2-service-v4l2.rc"],
++    visibility: ["//visibility:public"],
++}
+diff --git a/service/android.hardware.media.c2-service-v4l2.rc b/service/android.hardware.media.c2-service-v4l2.rc
+index f42824b..7982e52 100644
+--- a/service/android.hardware.media.c2-service-v4l2.rc
++++ b/service/android.hardware.media.c2-service-v4l2.rc
+@@ -1,7 +1,7 @@
+ service android-hardware-media-c2-v4l2-hal /vendor/bin/hw/android.hardware.media.c2-service-v4l2
+     class hal
+     user media
+-    group mediadrm drmrpc
++    group mediadrm drmrpc camera
+     ioprio rt 4
+     task_profiles ProcessCapacityHigh
+     setenv MESA_GLSL_CACHE_DISABLE 1
+-- 
+2.47.3
+
