@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+    <remote name="chil360" fetch="https://github.com/chil360/" />
+
+    <!-- Android 12 donor trees, pinned so they remain reproducible. -->
+    <project name="android_device_motorola_osprey"
+             path="device/motorola/osprey"
+             remote="chil360"
+             revision="cd4ba0dc3c83a497a3e1fc8ff0f0258efb6352ef" />
+    <project name="android_device_motorola_msm8916-common"
+             path="device/motorola/msm8916-common"
+             remote="chil360"
+             revision="11afb61bf709b4e407981250eb57f7ea7b3efe4b" />
+    <project name="android_kernel_motorola_msm8916"
+             path="kernel/motorola/msm8916"
+             remote="chil360"
+             revision="179c6d91fe849c4d30d4b53bdd16baa82297ec70" />
+    <project name="proprietary_vendor_motorola"
+             path="vendor/motorola"
+             remote="chil360"
+             revision="792ec73afd730579f06f6ecdc9bd65b2f1df7853" />
+</manifest>

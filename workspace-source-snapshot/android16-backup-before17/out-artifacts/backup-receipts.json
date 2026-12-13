@@ -1,0 +1,8 @@
+[
+  {
+    "source": "/home/debian/osprey-port/lineage/out/target/product/osprey/system.img",
+    "backup": "/mnt/c/Users/mrtol/AndroidStudioProjects/osprey/android16-backup-before17/out-artifacts/system.img",
+    "bytes": 1445396952,
+    "sha256": "68a5448d95b9413d84e936f5a17c06a4dc745f3ee04c85b2affa3f3eed6968c7"
+  }
+]

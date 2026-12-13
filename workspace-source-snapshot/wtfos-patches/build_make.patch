@@ -1,0 +1,13 @@
+diff --git a/target/product/runtime_libart.mk b/target/product/runtime_libart.mk
+index 9e8afa8..0ff38f7 100644
+--- a/target/product/runtime_libart.mk
++++ b/target/product/runtime_libart.mk
+@@ -94,7 +94,7 @@ endif
+ #
+ # The thermal cutoff value is currently set to THERMAL_STATUS_MODERATE.
+ PRODUCT_SYSTEM_PROPERTIES += \
+-    dalvik.vm.usejit=true \
++    dalvik.vm.usejit=false \
+     dalvik.vm.dexopt.secondary=true \
+     dalvik.vm.dexopt.thermal-cutoff=2 \
+     dalvik.vm.appimageformat=lz4

@@ -1,0 +1,16 @@
+diff --git a/vendor/motorola/msm8916-common/msm8916-common-vendor.mk b/vendor/motorola/msm8916-common/msm8916-common-vendor.mk
+--- a/vendor/motorola/msm8916-common/msm8916-common-vendor.mk
++++ b/vendor/motorola/msm8916-common/msm8916-common-vendor.mk
+@@ -300,4 +300,11 @@ PRODUCT_COPY_FILES += \
+     vendor/motorola/msm8916-common/proprietary/vendor/lib/hw/audio.primary.msm8916.so:system/vendor/lib/hw/audio.primary.msm8916.so \
+     vendor/motorola/msm8916-common/proprietary/vendor/lib/hw/gralloc.msm8916.so:system/vendor/lib/hw/gralloc.msm8916.so \
+     vendor/motorola/msm8916-common/proprietary/vendor/lib/hw/hwcomposer.msm8916.so:system/vendor/lib/hw/hwcomposer.msm8916.so \
+-    vendor/motorola/msm8916-common/proprietary/vendor/lib/hw/memtrack.msm8916.so:system/vendor/lib/hw/memtrack.msm8916.so
++    vendor/motorola/msm8916-common/proprietary/vendor/lib/hw/memtrack.msm8916.so:system/vendor/lib/hw/memtrack.msm8916.so \
++    vendor/motorola/msm8916-common/proprietary/vendor/lib/libhdmi.so:system/vendor/lib/libhdmi.so \
++    vendor/motorola/msm8916-common/proprietary/vendor/lib/libmemalloc.so:system/vendor/lib/libmemalloc.so \
++    vendor/motorola/msm8916-common/proprietary/vendor/lib/liboverlay.so:system/vendor/lib/liboverlay.so \
++    vendor/motorola/msm8916-common/proprietary/vendor/lib/libqdMetaData.so:system/vendor/lib/libqdMetaData.so \
++    vendor/motorola/msm8916-common/proprietary/vendor/lib/libqdutils.so:system/vendor/lib/libqdutils.so \
++    vendor/motorola/msm8916-common/proprietary/vendor/lib/libqservice.so:system/vendor/lib/libqservice.so \
++    vendor/motorola/msm8916-common/proprietary/vendor/lib/libbfqio.so:system/vendor/lib/libbfqio.so

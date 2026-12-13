@@ -1,0 +1,22 @@
+diff --git a/device/motorola/msm8916-common/rootdir/etc/init.qcom.rc b/device/motorola/msm8916-common/rootdir/etc/init.qcom.rc
+--- a/device/motorola/msm8916-common/rootdir/etc/init.qcom.rc
++++ b/device/motorola/msm8916-common/rootdir/etc/init.qcom.rc
+@@ -58,5 +58,6 @@ on fs
+     setprop ro.adb.nonblocking_ffs 0
+ 
+ on late-fs
++    start lineage-bootlog
+     # Start services for bootanim
+     start hwservicemanager
+@@ -69,3 +70,11 @@ on late-fs
+     mount_all /vendor/etc/fstab.qcom --late
+ 
++# Keep a bounded log on /cache for failures before adbd becomes available.
++service lineage-bootlog /system/bin/logcat -b all -v threadtime -f /cache/lineage-boot.log -r 1024 -n 4
++    class core
++    disabled
++    oneshot
++    user root
++    group log
++
+ on early-boot

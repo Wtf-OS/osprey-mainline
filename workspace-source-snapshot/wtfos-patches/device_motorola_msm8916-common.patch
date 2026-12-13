@@ -1,0 +1,861 @@
+diff --git a/BoardConfigCommon.mk b/BoardConfigCommon.mk
+index e2bb989..f59aeef 100644
+--- a/BoardConfigCommon.mk
++++ b/BoardConfigCommon.mk
+@@ -198,4 +198,6 @@ WIFI_HIDL_UNIFIED_SUPPLICANT_SERVICE_RC_ENTRY := true
+ MALLOC_SVELTE := true
+ 
+ # Prebuilt
+-BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true
+\ No newline at end of file
++BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true
++
++AB_OTA_UPDATER := false
+diff --git a/camera/Android.mk b/camera/Android.mk
+index e2b1cc1..1755799 100644
+--- a/camera/Android.mk
++++ b/camera/Android.mk
+@@ -2,21 +2,22 @@ LOCAL_PATH := $(call my-dir)
+ include $(CLEAR_VARS)
+ 
+ LOCAL_C_INCLUDES := \
+-    framework/native/include \
++    frameworks/native/include \
++    frameworks/av/camera/include \
+     system/media/camera/include
+ 
+ LOCAL_SRC_FILES := \
+-    CameraWrapper.cpp
++    Camera3Shim.cpp
+ 
+ LOCAL_SHARED_LIBRARIES := \
+     libhardware \
+     liblog \
++    libcutils \
++    libui \
+     libcamera_client \
+-    libgui \
+-    libhidltransport \
+-    libsensor \
++    libcamera_metadata \
+     libutils \
+-    android.hidl.token@1.0-utils
++    libdl
+ 
+ LOCAL_STATIC_LIBRARIES := \
+     libarect
+@@ -24,6 +25,6 @@ LOCAL_STATIC_LIBRARIES := \
+ LOCAL_MODULE_PATH := $(TARGET_OUT_SHARED_LIBRARIES)/hw
+ LOCAL_MODULE := camera.$(TARGET_BOARD_PLATFORM)
+ LOCAL_MODULE_TAGS := optional
+-LOCAL_VENDOR_MODULE := true
++LOCAL_VENDOR_MODULE := false
+ 
+ include $(BUILD_SHARED_LIBRARY)
+diff --git a/camera/CameraWrapper.cpp b/camera/CameraWrapper.cpp
+index 4389ef7..75ca67c 100644
+--- a/camera/CameraWrapper.cpp
++++ b/camera/CameraWrapper.cpp
+@@ -29,6 +29,10 @@
+ 
+ #include <utils/threads.h>
+ #include <utils/String8.h>
++#include <dlfcn.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
+ #include <hardware/hardware.h>
+ #include <hardware/camera.h>
+ #include <camera/Camera.h>
+@@ -37,6 +41,10 @@
+ #define BACK_CAMERA     0
+ #define FRONT_CAMERA    1
+ 
++#define TORCH_LED_PATH "/sys/class/leds/torch-light0/brightness"
++#define TORCH_ON_VALUE "255"
++#define TORCH_OFF_VALUE "0"
++
+ using namespace android;
+ 
+ static Mutex gCameraWrapperLock;
+@@ -52,8 +60,36 @@ static char **fixed_set_params = NULL;
+ 
+ static int camera_device_open(const hw_module_t *module, const char *name,
+         hw_device_t **device);
++
++static int camera_set_torch_mode(const char *camera_id, bool on)
++{
++    int id;
++    ALOGV("%s: camera_id=%s on=%d", __FUNCTION__, camera_id ? camera_id : "(null)", on);
++    if (camera_id == NULL)
++        return -EINVAL;
++    id = atoi(camera_id);
++    if (id != BACK_CAMERA) {
++        ALOGE("%s: no flashlight on camera %d", __FUNCTION__, id);
++        return -ENOSYS;
++    }
++    const char *value = on ? TORCH_ON_VALUE : TORCH_OFF_VALUE;
++    int fd = open(TORCH_LED_PATH, O_WRONLY);
++    if (fd < 0) {
++        ALOGE("%s: failed to open %s", __FUNCTION__, TORCH_LED_PATH);
++        return -ENOSYS;
++    }
++    ssize_t len = write(fd, value, strlen(value));
++    close(fd);
++    if (len < 0) {
++        ALOGE("%s: failed to write %s", __FUNCTION__, TORCH_LED_PATH);
++        return -EIO;
++    }
++    return 0;
++}
++
+ static int camera_get_number_of_cameras(void);
+ static int camera_get_camera_info(int camera_id, struct camera_info *info);
++static int camera_set_torch_mode(const char *camera_id, bool on);
+ 
+ static struct hw_module_methods_t camera_module_methods = {
+     .open = camera_device_open
+@@ -76,7 +112,7 @@ camera_module_t HAL_MODULE_INFO_SYM = {
+     .set_callbacks = NULL, /* remove compilation warnings */
+     .get_vendor_tag_ops = NULL, /* remove compilation warnings */
+     .open_legacy = NULL, /* remove compilation warnings */
+-    .set_torch_mode = NULL, /* remove compilation warnings */
++    .set_torch_mode = camera_set_torch_mode, /* remove compilation warnings */
+     .init = NULL, /* remove compilation warnings */
+     .reserved = {0}, /* remove compilation warnings */
+ };
+@@ -104,6 +140,17 @@ static int check_vendor_module()
+     if (gVendorModule)
+         return 0;
+ 
++    void *handle = dlopen("/vendor/lib/hw/camera.vendor.msm8916.so", RTLD_NOW);
++    if (!handle) handle = dlopen("/vendor/lib/hw/camera.qcom_orig.so", RTLD_NOW);
++    if (handle) {
++        const hw_module_t *hmi = (const hw_module_t *)dlsym(handle, HAL_MODULE_INFO_SYM_AS_STR);
++        if (hmi) {
++            gVendorModule = (camera_module_t *)hmi;
++            ALOGI("CameraWrapper: successfully opened camera.qcom_orig.so (name: %s)", hmi->name);
++            return 0;
++        }
++    }
++
+     rv = hw_get_module_by_class("camera", "vendor",
+             (const hw_module_t**)&gVendorModule);
+     if (rv)
+@@ -130,7 +177,7 @@ static char *camera_fixup_getparams(int __attribute__((unused)) id, const char *
+ #endif
+ 
+     String8 strParams = params.flatten();
+-    char *ret = strdup(strParams.string());
++    char *ret = strdup(strParams.c_str());
+ 
+     return ret;
+ }
+@@ -155,7 +202,7 @@ static char *camera_fixup_setparams(int id, const char *settings)
+     String8 strParams = params.flatten();
+     if (fixed_set_params[id])
+         free(fixed_set_params[id]);
+-    fixed_set_params[id] = strdup(strParams.string());
++    fixed_set_params[id] = strdup(strParams.c_str());
+     char *ret = fixed_set_params[id];
+ 
+     return ret;
+@@ -637,18 +684,59 @@ fail:
+     return rv;
+ }
+ 
++
++static int camera_set_torch_mode(const char *camera_id, bool on)
++{
++    int id;
++    ALOGV("%s: camera_id=%s on=%d", __FUNCTION__, camera_id ? camera_id : "(null)", on);
++    if (camera_id == NULL)
++        return -EINVAL;
++    id = atoi(camera_id);
++    if (id != BACK_CAMERA) {
++        ALOGE("%s: no flashlight on camera %d", __FUNCTION__, id);
++        return -ENOSYS;
++    }
++    const char *value = on ? TORCH_ON_VALUE : TORCH_OFF_VALUE;
++    int fd = open(TORCH_LED_PATH, O_WRONLY);
++    if (fd < 0) {
++        ALOGE("%s: failed to open %s", __FUNCTION__, TORCH_LED_PATH);
++        return -ENOSYS;
++    }
++    ssize_t len = write(fd, value, strlen(value));
++    close(fd);
++    if (len < 0) {
++        ALOGE("%s: failed to write %s", __FUNCTION__, TORCH_LED_PATH);
++        return -EIO;
++    }
++    return 0;
++}
++
+ static int camera_get_number_of_cameras(void)
+ {
++    int num;
+     ALOGV("%s", __FUNCTION__);
+-    if (check_vendor_module())
++    if (check_vendor_module()) {
++        ALOGE("CameraWrapper: vendor module FAILED to open, returning 0");
+         return 0;
+-    return gVendorModule->get_number_of_cameras();
++    }
++    num = gVendorModule->get_number_of_cameras();
++    ALOGE("CameraWrapper: vendor reports %d cameras", num);
++    return num;
+ }
+ 
+ static int camera_get_camera_info(int camera_id, struct camera_info *info)
+ {
++    int rv;
+     ALOGV("%s", __FUNCTION__);
+-    if (check_vendor_module())
++    if (check_vendor_module()) {
++        ALOGE("CameraWrapper: get_camera_info vendor module missing");
+         return 0;
+-    return gVendorModule->get_camera_info(camera_id, info);
++    }
++    rv = gVendorModule->get_camera_info(camera_id, info);
++    ALOGE("CameraWrapper: get_camera_info(%d) -> %d facing=%d orientation=%d device_version=0x%x", camera_id, rv, info->facing, info->orientation, info->device_version);
++    if (info->device_version == 0) {
++        // Legacy blobs leave device_version unset; report HAL1
++        info->device_version = CAMERA_DEVICE_API_VERSION_1_0;
++    }
++    return rv;
+ }
+diff --git a/gps/utils/platform_lib_abstractions/loc_pla/src/platform_lib_log_util.cpp b/gps/utils/platform_lib_abstractions/loc_pla/src/platform_lib_log_util.cpp
+index 3cb51a3..45eca65 100644
+--- a/gps/utils/platform_lib_abstractions/loc_pla/src/platform_lib_log_util.cpp
++++ b/gps/utils/platform_lib_abstractions/loc_pla/src/platform_lib_log_util.cpp
+@@ -25,6 +25,7 @@
+  * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+  */
++#include <stdio.h>
+ #include "platform_lib_log_util.h"
+ #include "platform_lib_macros.h"
+ 
+diff --git a/libhidl/Android.mk b/libhidl/Android.mk
+deleted file mode 100644
+index 428655c..0000000
+--- a/libhidl/Android.mk
++++ /dev/null
+@@ -1,28 +0,0 @@
+-#
+-# Copyright (C) 2017 The LineageOS Project
+-#
+-# Licensed under the Apache License, Version 2.0 (the "License");
+-# you may not use this file except in compliance with the License.
+-# You may obtain a copy of the License at
+-#
+-#      http://www.apache.org/licenses/LICENSE-2.0
+-#
+-# Unless required by applicable law or agreed to in writing, software
+-# distributed under the License is distributed on an "AS IS" BASIS,
+-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+-# See the License for the specific language governing permissions and
+-# limitations under the License.
+-
+-include $(CLEAR_VARS)
+-LOCAL_SHARED_LIBRARIES := libhidltransport
+-LOCAL_MODULE := android.hidl.base@1.0
+-LOCAL_MODULE_TAGS := optional
+-LOCAL_MODULE_CLASS := SHARED_LIBRARIES
+-include $(BUILD_SHARED_LIBRARY)
+-
+-include $(CLEAR_VARS)
+-LOCAL_SHARED_LIBRARIES := libhidltransport
+-LOCAL_MODULE := android.hidl.manager@1.0
+-LOCAL_MODULE_TAGS := optional
+-LOCAL_MODULE_CLASS := SHARED_LIBRARIES
+-include $(BUILD_SHARED_LIBRARY)
+diff --git a/libshims/Android.mk b/libshims/Android.mk
+index 7d570b9..ca2ab5f 100644
+--- a/libshims/Android.mk
++++ b/libshims/Android.mk
+@@ -22,20 +22,10 @@ LOCAL_SHARED_LIBRARIES := libstagefright libmedia libutils libsensor
+ LOCAL_CFLAGS := -Wno-unused-parameter
+ LOCAL_MODULE := libshims_camera
+ LOCAL_MODULE_TAGS := optional
+-LOCAL_VENDOR_MODULE := true
++LOCAL_VENDOR_MODULE := false
+ include $(BUILD_SHARED_LIBRARY)
+ 
+-# RIL + Qsap Shim
+-include $(CLEAR_VARS)
+-LOCAL_SRC_FILES := ASensorManager.cpp libqsap_shim.c
+-LOCAL_SHARED_LIBRARIES := android.hardware.sensors@1.0 libqsap_sdk liblog
+-LOCAL_STATIC_LIBRARIES := android.hardware.sensors@1.0-convert
+-LOCAL_C_INCLUDES := $(TOP)/system/qcom/softap/sdk
+-LOCAL_MODULE := libqsap_shim
+-LOCAL_VENDOR_MODULE := true
+-LOCAL_MODULE_TAGS := optional
+-LOCAL_PROPRIETARY_MODULE := true
+-include $(BUILD_SHARED_LIBRARY)
++
+ 
+ include $(CLEAR_VARS)
+ LOCAL_SRC_FILES := atomic.cpp
+diff --git a/libshims/libcutils/Android.bp b/libshims/libcutils/Android.bp
+index cc5ecb8..3ae1f9c 100644
+--- a/libshims/libcutils/Android.bp
++++ b/libshims/libcutils/Android.bp
+@@ -1,23 +1 @@
+-//
+-// Copyright (C) 2020 The LineageOS Project
+-//
+-// Licensed under the Apache License, Version 2.0 (the "License");
+-// you may not use this file except in compliance with the License.
+-// You may obtain a copy of the License at
+-//
+-//      http://www.apache.org/licenses/LICENSE-2.0
+-//
+-// Unless required by applicable law or agreed to in writing, software
+-// distributed under the License is distributed on an "AS IS" BASIS,
+-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+-// See the License for the specific language governing permissions and
+-// limitations under the License.
+-
+-cc_library {
+-    name: "libcutils_shim",
+-    srcs: [
+-        "strdup16to8.cpp",
+-        "strdup8to16.cpp",
+-    ],
+-    proprietary: true,
+-}
++// libcutils_shim is defined by hardware/lineage/compat
+diff --git a/manifest.xml b/manifest.xml
+index 4f3ee2e..0b1b7d7 100644
+--- a/manifest.xml
++++ b/manifest.xml
+@@ -314,6 +314,16 @@
+             <instance>uimRemoteClient1</instance>
+         </interface>
+     </hal>
++    <hal format="hidl">
++        <name>android.hardware.usb</name>
++        <transport>hwbinder</transport>
++        <fqname>@1.0::IUsb/default</fqname>
++    </hal>
++    <hal format="hidl">
++        <name>android.hardware.usb.gadget</name>
++        <transport>hwbinder</transport>
++        <fqname>@1.0::IUsbGadget/default</fqname>
++    </hal>
+     <hal format="hidl">
+         <name>vendor.qti.hardware.cryptfshw</name>
+         <transport>hwbinder</transport>
+diff --git a/msm8916.mk b/msm8916.mk
+index 415ec87..00cce8d 100644
+--- a/msm8916.mk
++++ b/msm8916.mk
+@@ -26,6 +26,7 @@ DEVICE_PACKAGE_OVERLAYS += \
+ 
+ # These are the hardware-specific features
+ PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/configs/default-permissions-bluetooth.xml:$(TARGET_COPY_OUT_SYSTEM)/etc/default-permissions/default-permissions-bluetooth.xml \
+     frameworks/native/data/etc/android.hardware.audio.low_latency.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.audio.low_latency.xml \
+     frameworks/native/data/etc/android.hardware.bluetooth.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.bluetooth.xml \
+     frameworks/native/data/etc/android.hardware.bluetooth_le.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.bluetooth_le.xml \
+@@ -79,12 +80,12 @@ PRODUCT_PACKAGES += \
+     android.hardware.audio.effect@6.0-impl \
+     android.hardware.bluetooth.audio@2.0-impl \
+     audio.bluetooth.default \
+-    audio.primary.msm8916 \
+     audio.r_submix.default \
+     audio.usb.default \
+     libaudio-resampler \
+-    libqcomvisualizer \
+-    libqcomvoiceprocessing
++    libtinycompress \
++    libaudioroute \
++    libtinyalsa
+ 
+ PRODUCT_COPY_FILES +=  \
+     $(LOCAL_PATH)/audio/audio_effects.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_effects.xml \
+@@ -98,7 +99,8 @@ PRODUCT_COPY_FILES +=  \
+ 
+ # Bluetooth
+ PRODUCT_PACKAGES += \
+-    android.hardware.bluetooth@1.0.vendor
++    android.hardware.bluetooth@1.0.vendor \
++    libhidlbase_shim
+ 
+ # Camera
+ PRODUCT_PACKAGES += \
+@@ -106,7 +108,6 @@ PRODUCT_PACKAGES += \
+     camera.device@1.0-impl \
+     camera.msm8916 \
+     libc_util \
+-    libboringssl-compat \
+     libshims_camera \
+     Camera2
+ 
+@@ -122,7 +123,6 @@ PRODUCT_PACKAGES += \
+ PRODUCT_PACKAGES += \
+     android.hardware.drm@1.0-impl \
+     android.hardware.drm@1.0-service \
+-    android.hardware.drm@1.4-service.clearkey \
+     android.hardware.drm@1.3.vendor
+ 
+ # Display
+@@ -134,9 +134,6 @@ PRODUCT_PACKAGES += \
+     android.hardware.memtrack@1.0-impl \
+     android.hardware.memtrack@1.0-service \
+     android.hardware.renderscript@1.0-impl \
+-    gralloc.msm8916 \
+-    hwcomposer.msm8916 \
+-    memtrack.msm8916 \
+     libtinyxml
+ 
+ PRODUCT_DEFAULT_PROPERTY_OVERRIDES += \
+@@ -148,9 +145,6 @@ PRODUCT_COPY_FILES += \
+     $(LOCAL_PATH)/configs/extract_firmware.sh:install/bin/extract_firmware.sh
+ endif
+ 
+-# Encryption
+-PRODUCT_PACKAGES += \
+-    vendor.qti.hardware.cryptfshw@1.0-service-qti.qsee
+ 
+ # FM
+ PRODUCT_PACKAGES += \
+@@ -181,7 +175,7 @@ PRODUCT_COPY_FILES += \
+     $(LOCAL_PATH)/gps/etc/xtwifi.conf:$(TARGET_COPY_OUT_VENDOR)/etc/xtwifi.conf
+ 
+ # HIDL
+-PRODUCT_ENFORCE_VINTF_MANIFEST_OVERRIDE := true
++PRODUCT_ENFORCE_VINTF_MANIFEST_OVERRIDE := false
+ 
+ PRODUCT_PACKAGES += \
+     libhidltransport \
+@@ -231,22 +225,11 @@ PRODUCT_COPY_FILES += \
+ PRODUCT_PACKAGES += \
+     android.system.net.netd@1.1.vendor
+ 
+-# OMX
+-PRODUCT_PACKAGES += \
+-    libOmxAacEnc \
+-    libOmxAmrEnc \
+-    libOmxCore \
+-    libOmxEvrcEnc \
+-    libOmxQcelp13Enc \
+-    libOmxVdec \
+-    libOmxVenc \
+-    libOmxVidcCommon \
+-    libstagefrighthw
+ 
+ # Protobuf
+ PRODUCT_COPY_FILES += \
+-    prebuilts/vndk/v28/arm/arch-arm-armv7-a-neon/shared/vndk-core/libprotobuf-cpp-lite.so:$(TARGET_COPY_OUT_VENDOR)/lib/libprotobuf-cpp-lite-v28.so \
+-    prebuilts/vndk/v28/arm/arch-arm-armv7-a-neon/shared/vndk-core/libprotobuf-cpp-full.so:$(TARGET_COPY_OUT_VENDOR)/lib/libprotobuf-cpp-full-v28.so
++    vendor/motorola/msm8916-common/proprietary/vendor/lib/libprotobuf-cpp-lite-v28.so:$(TARGET_COPY_OUT_VENDOR)/lib/libprotobuf-cpp-lite-v28.so \
++    vendor/motorola/msm8916-common/proprietary/vendor/lib/libprotobuf-cpp-full-v28.so:$(TARGET_COPY_OUT_VENDOR)/lib/libprotobuf-cpp-full-v28.so
+ 
+ # Qualcomm
+ PRODUCT_COPY_FILES += \
+@@ -259,6 +242,7 @@ PRODUCT_PACKAGES += \
+     init.mmi.bt.sh \
+     init.mmi.touch.sh \
+     init.mmi.usb.rc \
++    init.lineage.cgroup.rc \
+     init.qcom.mem.sh \
+     init.qcom.rc \
+     init.recovery.qcom.rc \
+@@ -267,7 +251,6 @@ PRODUCT_PACKAGES += \
+ 
+ # RIL
+ PRODUCT_PACKAGES += \
+-    libcnefeatureconfig \
+     libcutils_shim \
+     libqsap_shim \
+     librmnetctl \
+@@ -297,16 +280,13 @@ PRODUCT_COPY_FILES += \
+ 
+ # Power
+ PRODUCT_PACKAGES += \
+-    android.hardware.power-service-qti \
+     android.hardware.power.stats@1.0-service.mock
+ 
+-# Trust
+-PRODUCT_PACKAGES += \
+-    vendor.lineage.trust@1.0-service
+ 
+ # USB
+ PRODUCT_PACKAGES += \
+-    android.hardware.usb@1.0-service.basic
++    android.hardware.usb.gadget@1.0-service-osprey \
++    android.hardware.usb@1.0-service-osprey
+ 
+ # Vibrator
+ PRODUCT_PACKAGES += \
+@@ -326,7 +306,7 @@ PRODUCT_PACKAGES += \
+     WCNSS_wlan_dictionary.dat
+ 
+ PRODUCT_PACKAGES += \
+-    android.hardware.wifi@1.0-service \
++    android.hardware.wifi-service \
+     libqsap_sdk \
+     libwpa_client \
+     wcnss_service
+@@ -335,7 +315,6 @@ PRODUCT_COPY_FILES += \
+     kernel/motorola/msm8916/drivers/staging/prima/firmware_bin/WCNSS_cfg.dat:$(TARGET_COPY_OUT_VENDOR)/firmware/wlan/prima/WCNSS_cfg.dat \
+     kernel/motorola/msm8916/drivers/staging/prima/firmware_bin/WCNSS_qcom_cfg.ini:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/WCNSS_qcom_cfg.ini
+ 
+-PRODUCT_BUILD_PROP_OVERRIDES += BUILD_UTC_DATE=0
+ 
+ # Optimize
+ PRODUCT_SYSTEM_SERVER_COMPILER_FILTER := speed-profile
+@@ -350,7 +329,6 @@ PRODUCT_DISABLE_SCUDO := true
+ PRODUCT_PACKAGES += InProcessNetworkStack
+ PRODUCT_PACKAGES += CellBroadcastAppPlatform
+ PRODUCT_PACKAGES += CellBroadcastServiceModulePlatform
+-PRODUCT_PACKAGES += com.android.tethering.inprocess
+ 
+ PRODUCT_GMS_CLIENTID_BASE := android-motorola
+ 
+diff --git a/rootdir/Android.mk b/rootdir/Android.mk
+index 70b2b3d..7545889 100644
+--- a/rootdir/Android.mk
++++ b/rootdir/Android.mk
+@@ -68,6 +68,14 @@ LOCAL_SRC_FILES    := etc/init.qcom.rc
+ LOCAL_MODULE_PATH  := $(TARGET_OUT_VENDOR_ETC)/init/hw
+ include $(BUILD_PREBUILT)
+ 
++include $(CLEAR_VARS)
++LOCAL_MODULE       := init.lineage.cgroup.rc
++LOCAL_MODULE_TAGS  := optional
++LOCAL_MODULE_CLASS := ETC
++LOCAL_SRC_FILES    := etc/init.lineage.cgroup.rc
++LOCAL_MODULE_PATH  := $(TARGET_OUT_VENDOR_ETC)/init
++include $(BUILD_PREBUILT)
++
+ include $(CLEAR_VARS)
+ LOCAL_MODULE       := ueventd.qcom.rc
+ LOCAL_MODULE_STEM  := ueventd.rc
+@@ -77,6 +85,7 @@ LOCAL_SRC_FILES    := etc/ueventd.qcom.rc
+ LOCAL_MODULE_PATH  := $(TARGET_OUT_VENDOR_ETC)
+ include $(BUILD_PREBUILT)
+ 
++
+ include $(CLEAR_VARS)
+ LOCAL_MODULE       := init.recovery.qcom.rc
+ LOCAL_MODULE_TAGS  := optional
+@@ -85,3 +94,7 @@ LOCAL_SRC_FILES    := etc/init.recovery.qcom.rc
+ LOCAL_MODULE_PATH  := $(TARGET_ROOT_OUT)
+ include $(BUILD_PREBUILT)
+ 
++# Explicit includes: all-makefiles-under does not discover usb/* (kati glob cache)
++# NOTE: use tree-relative paths; LOCAL_PATH is clobbered by previous includes
++include device/motorola/msm8916-common/usb/gadget/Android.mk
++include device/motorola/msm8916-common/usb/hal/Android.mk
+diff --git a/rootdir/etc/fstab.full b/rootdir/etc/fstab.full
+index 2d50cd5..43590b6 100644
+--- a/rootdir/etc/fstab.full
++++ b/rootdir/etc/fstab.full
+@@ -7,7 +7,7 @@
+ 
+ #<src>                                      <mnt_point>         <type>  <mnt_flags and options>                                              <fs_mgr_flags>
+ /dev/block/bootdevice/by-name/system         /system             ext4    ro,barrier=1                                                         wait,recoveryonly
+-/dev/block/bootdevice/by-name/userdata       /data               f2fs    rw,nosuid,nodev,noatime,nodiratime,inline_xattr,inline_data          wait,check,latemount,formattable,quota,encryptable=/dev/block/bootdevice/by-name/metadata,reservedsize=128M
++/dev/block/bootdevice/by-name/userdata  /data  ext4  rw,nosuid,nodev,noatime,nodiratime,barrier=1,data=ordered  wait,latemount,formattable,reservedsize=128M
+ /dev/block/bootdevice/by-name/cache          /cache              ext4    rw,nosuid,nodev,noatime,barrier=1,data=ordered                       wait,check,formattable
+ /dev/block/bootdevice/by-name/fsg            /fsg                ext4    ro,nosuid,nodev,barrier=0,context=u:object_r:fsg_file:s0             wait
+ /dev/block/bootdevice/by-name/modem          /firmware           ext4    ro,nosuid,nodev,barrier=0,context=u:object_r:firmware_file:s0        wait
+diff --git a/rootdir/etc/fstab.qcom b/rootdir/etc/fstab.qcom
+index e966c32..afc8716 100644
+--- a/rootdir/etc/fstab.qcom
++++ b/rootdir/etc/fstab.qcom
+@@ -7,7 +7,7 @@
+ 
+ #<src>                                      <mnt_point>         <type>  <mnt_flags and options>                                              <fs_mgr_flags>
+ #/dev/block/bootdevice/by-name/system         /system             ext4    ro,barrier=1                                                         wait,recoveryonly
+-/dev/block/bootdevice/by-name/userdata       /data               f2fs    rw,nosuid,nodev,noatime,nodiratime,inline_xattr,inline_data          wait,check,latemount,formattable,quota,encryptable=/dev/block/bootdevice/by-name/metadata,reservedsize=128M
++/dev/block/bootdevice/by-name/userdata  /data  ext4  rw,nosuid,nodev,noatime,nodiratime,barrier=1,data=ordered  wait,latemount,formattable,reservedsize=128M
+ /dev/block/bootdevice/by-name/cache          /cache              ext4    rw,nosuid,nodev,noatime,barrier=1,data=ordered                       wait,check,formattable
+ /dev/block/bootdevice/by-name/fsg            /fsg                ext4    ro,nosuid,nodev,barrier=0                                            wait
+ /dev/block/bootdevice/by-name/modem          /firmware           ext4    ro,nosuid,nodev,barrier=0                                            wait
+diff --git a/rootdir/etc/init.mmi.usb.rc b/rootdir/etc/init.mmi.usb.rc
+index d964482..3ed1111 100755
+--- a/rootdir/etc/init.mmi.usb.rc
++++ b/rootdir/etc/init.mmi.usb.rc
+@@ -107,6 +107,18 @@ on property:sys.usb.config=mtp
+     write /sys/class/android_usb/android0/enable 1
+     setprop sys.usb.state ${sys.usb.config}
+ 
++on property:sys.usb.config=adb
++    write /sys/class/android_usb/android0/enable 0
++    write /sys/class/android_usb/android0/bDeviceClass 0
++    write /sys/class/android_usb/android0/bDeviceSubClass 0
++    write /sys/class/android_usb/android0/bDeviceProtocol 0
++    write /sys/class/android_usb/android0/idVendor 22b8
++    write /sys/class/android_usb/android0/idProduct 2e76
++    write /sys/class/android_usb/android0/functions adb
++    write /sys/class/android_usb/android0/enable 1
++    start adbd
++    setprop sys.usb.state ${sys.usb.config}
++
+ on property:sys.usb.config=mtp,adb
+     write /sys/class/android_usb/android0/enable 0
+     write /sys/class/android_usb/android0/bDeviceClass 0
+diff --git a/rootdir/etc/init.qcom.rc b/rootdir/etc/init.qcom.rc
+index c6bb746..77af532 100755
+--- a/rootdir/etc/init.qcom.rc
++++ b/rootdir/etc/init.qcom.rc
+@@ -32,6 +32,7 @@ on early-init
+     chown system graphics /sys/devices/virtual/graphics/fb0/idle_time
+ 
+ on init
++    setprop bluetooth.le.disable_apcf_extended_features 1
+ 
+     # Full speed for bootup
+     write /sys/module/msm_thermal/core_control/enabled 0
+@@ -58,6 +59,8 @@ on fs
+     setprop ro.adb.nonblocking_ffs 0
+ 
+ on late-fs
++    start lineage-bootlog
++    start lineage-audio-snapshot
+     # Start services for bootanim
+     start hwservicemanager
+     start servicemanager
+@@ -69,6 +72,21 @@ on late-fs
+     # Mount RW partitions which need run fsck
+     mount_all /vendor/etc/fstab.qcom --late
+ 
++# Keep a bounded log on /cache for failures before adbd becomes available.
++service lineage-bootlog /system/bin/logcat -b main -b system -b crash -v threadtime -f /cache/lineage-boot.log -r 16384 -n 4 *:W
++    class core
++    disabled
++    oneshot
++    user root
++    group log
++
++# Capture the kernel's audio probe before the ring buffer is overwritten.
++service lineage-audio-snapshot /system/bin/sh -c "dmesg > /cache/lineage-audio-early.dmesg; sleep 15; cat /proc/asound/cards > /cache/lineage-audio-probe.txt; ls -l /dev/snd >> /cache/lineage-audio-probe.txt; dmesg > /cache/lineage-audio-probe.dmesg; sleep 45; cat /proc/asound/cards > /cache/lineage-audio-late.txt; ls -l /dev/snd >> /cache/lineage-audio-late.txt; dmesg > /cache/lineage-audio-late.dmesg"
++    class core
++    disabled
++    oneshot
++    user root
++    group root
+ on early-boot
+     # set RLIMIT_MEMLOCK to 64MB
+     setrlimit 8 67108864 67108864
+@@ -141,6 +159,8 @@ on boot
+     chown system system /sys/class/backlight/lcd-backlight:0/max_brightness
+     chmod 0664 /sys/class/backlight/lcd-backlight:0/max_brightness
+     chmod 0664 /sys/class/leds/lcd-backlight/brightness
++    chown system camera /sys/class/leds/torch-light0/brightness
++    chmod 0666 /sys/class/leds/torch-light0/brightness
+ 
+     # Change the ownership of the OneWire bus interface
+     chown camera camera /sys/devices/w1_bus_master1/w1_master_search
+@@ -218,12 +238,15 @@ on post-fs
+ 
+     write /proc/sys/vm/page-cluster 0
+     write /proc/sys/vm/swappiness 100
++    write /proc/sys/vm/vfs_cache_pressure 100
+ 
+     # Allow writing to the kernel trace log.
+     chmod 0222 /sys/kernel/debug/tracing/trace_marker
+ 
+ # msm specific files that need to be created on /data
+ on post-fs-data
++    # Early ZRAM swap
++    swapon_all /vendor/etc/fstab.qcom
+     mkdir /data/misc/camera 0770 camera camera
+ 
+     # Create the directories used by the Wireless subsystem
+@@ -341,6 +364,7 @@ service wcnss-service /vendor/bin/wcnss_service
+ 
+ #start camera server as daemon
+ service qcamerasvr /vendor/bin/mm-qcamera-daemon
++    setenv LD_PRELOAD /system/lib/libshims_camera.so:/vendor/lib/libc_util.so
+     class late_start
+     user camera
+     group camera system inet input graphics
+@@ -418,6 +442,14 @@ service netmgrd /vendor/bin/netmgrd
+     user root
+     group root wifi wakelock radio inet oem_2950
+ 
++service vendor.ril-daemon /vendor/bin/hw/rild
++    class main
++    user radio
++    disabled
++    override
++    group radio cache inet misc audio log readproc wakelock
++    capabilities BLOCK_SUSPEND NET_ADMIN NET_RAW
++
+ service ril-daemon2 /vendor/bin/hw/rild -c 2
+     class main
+     user radio
+@@ -479,6 +511,7 @@ service vendor.per_mgr /vendor/bin/pm-service
+     class core
+     user system
+     group system
++    capabilities NET_BIND_SERVICE NET_RAW
+ 
+ service vendor.per_proxy /vendor/bin/pm-proxy
+     class core
+diff --git a/rootdir/etc/ueventd.qcom.rc b/rootdir/etc/ueventd.qcom.rc
+index 8fe2b70..562e3a0 100644
+--- a/rootdir/etc/ueventd.qcom.rc
++++ b/rootdir/etc/ueventd.qcom.rc
+@@ -121,9 +121,9 @@
+ /dev/mhi_pipe_14          0640   radio      radio
+ /dev/mhi_pipe_16          0640   radio      radio
+ /dev/mhi_pipe_32          0640   radio      radio
+-/dev/video*               0660   system     camera
+-/dev/media*               0660   system     camera
+-/dev/v4l-subdev*          0660   system     camera
++/dev/video*               0666   system     camera
++/dev/media*               0666   system     camera
++/dev/v4l-subdev*          0666   system     camera
+ /dev/qseecom              0660   system     drmrpc
+ /dev/sec                  0660   system     drmrpc
+ /dev/pft                  0660   system     drmrpc
+@@ -275,6 +275,10 @@
+ # haptic
+ /dev/drv2605              0660   system     system
+ 
++# sys-fs leds
++/sys/devices/soc.0/1b0c000.qcom,cci/qcom,sky81296.132/leds/torch-light0   brightness   0666   system   camera
++/sys/class/leds/torch-light0   brightness   0666   system   camera
++
+ # sys-fs display
+ /sys/class/graphics/fb0     idle_time                0664    system  graphics
+ /sys/class/graphics/fb0     dynamic_fps              0664    system  graphics
+diff --git a/sensors/Android.mk b/sensors/Android.mk
+index c2b9327..43c89cf 100755
+--- a/sensors/Android.mk
++++ b/sensors/Android.mk
+@@ -76,6 +76,7 @@ ifeq ($(BOARD_USES_STML0XX_SENSOR_HUB), true)
+ 
+     LOCAL_C_INCLUDES := $(LOCAL_PATH)/$(SH_PATH)
+     LOCAL_C_INCLUDES += external/zlib
++    LOCAL_HEADER_LIBRARIES := libhardware_headers
+ 
+     LOCAL_C_INCLUDES += $(TARGET_OUT_INTERMEDIATES)/KERNEL_OBJ/usr/include
+     # Need the UAPI output directory to be populated with stml0xx.h
+@@ -99,6 +100,7 @@ ifeq ($(BOARD_USES_STML0XX_SENSOR_HUB), true)
+     LOCAL_MODULE_RELATIVE_PATH := hw
+     LOCAL_SRC_FILES := $(SH_PATH)/sensorhub.c
+     LOCAL_SRC_FILES += $(UTILS_PATH)/sensor_time.cpp
++    LOCAL_HEADER_LIBRARIES := libhardware_headers
+ 
+     LOCAL_C_INCLUDES += $(TARGET_OUT_INTERMEDIATES)/KERNEL_OBJ/usr/include
+     # Need the UAPI output directory to be populated with stml0xx.h
+@@ -124,7 +126,7 @@ ifeq ($(BOARD_USES_STML0XX_SENSOR_HUB), true)
+         LOCAL_MODULE_TAGS := optional
+ 
+         LOCAL_MODULE  := akmd09912
+-        LOCAL_PROPRIETARY_MODULE := true
++        LOCAL_PROPRIETARY_MODULE := false
+ 
+         LOCAL_C_INCLUDES := \
+             $(LOCAL_PATH)/$(AKM_PATH) \
+diff --git a/sensors/STML0XX/SensorsPollContext.cpp b/sensors/STML0XX/SensorsPollContext.cpp
+index 57033cd..095ed11 100644
+--- a/sensors/STML0XX/SensorsPollContext.cpp
++++ b/sensors/STML0XX/SensorsPollContext.cpp
+@@ -218,7 +218,7 @@ int SensorsPollContext::pollEvents(sensors_event_t* data, int count)
+ 					if (ID_A == sensor_data->sensor) {
+ 						static_cast<AkmSensor*>(mSensors[akm])->setAccel(sensor_data);
+ 					}
+-					sensor_data--;
++					sensor_data++;
+ 				}
+ 			}
+ #endif
+diff --git a/sepolicy/file_contexts b/sepolicy/file_contexts
+index b21abd0..6d075d7 100644
+--- a/sepolicy/file_contexts
++++ b/sepolicy/file_contexts
+@@ -58,6 +58,16 @@
+ /sys/devices/w1_bus_master1(/.*)?                           u:object_r:sysfs_w1_bus:s0
+ 
+ # Camera
++/(vendor|system/vendor)/bin/mm-qcamera-daemon                  u:object_r:mm-qcamerad_exec:s0
++/(vendor|system/vendor)/bin/hw/android\.hardware\.camera\.provider@2\.4-service.* u:object_r:hal_camera_default_exec:s0
++# Bluetooth QTI
++/(vendor|system/vendor)/bin/hw/android\.hardware\.bluetooth@1\.0-service-qti u:object_r:hal_bluetooth_default_exec:s0
++# WiFi
++/(vendor|system/vendor)/bin/hw/android\.hardware\.wifi@1\.0-service u:object_r:hal_wifi_default_exec:s0
++# USB
++/(vendor|system/vendor)/bin/hw/android\.hardware\.usb@1\.0-service\.basic u:object_r:hal_usb_default_exec:s0
++/(vendor|system/vendor)/bin/hw/android\.hardware\.usb@1\.0-service-osprey u:object_r:hal_usb_default_exec:s0
++/(vendor|system/vendor)/bin/hw/android\.hardware\.usb\.gadget@1\.0-service-osprey u:object_r:hal_usb_gadget_default_exec:s0
+ /sys/devices(/platform)?/soc\.0/qcom,msm-cam\.[0-9]+/video4linux/video[0-9]+/name(/.*)?  u:object_r:sysfs_graphics:s0
+ /sys/devices(/platform)?/soc\.0/qcom,msm-cam\.[0-9]+/video4linux/v4l-subdev[0-9]+/name(/.*)?  u:object_r:sysfs_graphics:s0
+ /sys/devices/virtual/video4linux/video[0-9]+/name(/.*)?  u:object_r:sysfs_graphics:s0
+diff --git a/sepolicy/mm-qcamerad.te b/sepolicy/mm-qcamerad.te
+index ec8b424..afbcb5e 100644
+--- a/sepolicy/mm-qcamerad.te
++++ b/sepolicy/mm-qcamerad.te
+@@ -1,3 +1,7 @@
++type mm-qcamerad, domain;
++type mm-qcamerad_exec, exec_type, vendor_file_type, file_type;
++init_daemon_domain(mm-qcamerad)
++
+ allow mm-qcamerad { untrusted_app_all priv_app }:fd use;
+ allow mm-qcamerad persist_file:file r_file_perms;
+ allow mm-qcamerad system_data_file:dir w_dir_perms;
+diff --git a/sepolicy_tmp/file_contexts b/sepolicy_tmp/file_contexts
+index c47b7d0..a0a2396 100644
+--- a/sepolicy_tmp/file_contexts
++++ b/sepolicy_tmp/file_contexts
+@@ -1,3 +1,4 @@
+ /firmware(/.*)?        u:object_r:firmware_file:s0
+ /persist(/.*)?         u:object_r:persist_file:s0
+ /fsg(/.*)?             u:object_r:fsg_file:s0
++/sys/devices/soc\.0/1b0c000\.qcom,cci/qcom,sky81296\.[0-9]+/leds(/.*)?  u:object_r:sysfs_leds:s0
+diff --git a/system_prop.mk b/system_prop.mk
+index b3b43f6..bd28379 100644
+--- a/system_prop.mk
++++ b/system_prop.mk
+@@ -27,7 +27,14 @@ PRODUCT_PROPERTY_OVERRIDES += \
+     ro.bluetooth.dun=true \
+     ro.bluetooth.hfp.ver=1.7 \
+     ro.bluetooth.sap=true \
+-    ro.qualcomm.bt.hci_transport=smd
++    ro.qualcomm.bt.hci_transport=smd \
++    bluetooth.profile.a2dp.source.enabled=true \
++    bluetooth.profile.avrcp.target.enabled=true \
++    bluetooth.profile.hfp.ag.enabled=true \
++    bluetooth.profile.hid.host.enabled=true \
++    bluetooth.profile.pan.nap.enabled=true \
++    bluetooth.profile.pan.panu.enabled=true \
++    bluetooth.profile.pbap.server.enabled=true
+ 
+ # Camera
+ PRODUCT_PROPERTY_OVERRIDES += \
+@@ -39,6 +46,8 @@ PRODUCT_PRODUCT_PROPERTIES += \
+ 
+ # Display
+ PRODUCT_PROPERTY_OVERRIDES += \
++    ro.hardware.egl=adreno \
++    service.sf.prime_shader_cache=0 \
+     ro.opengles.version=196608 \
+     debug.sf.recomputecrop=0 \
+     debug.sf.disable_backpressure=1 \
+@@ -73,9 +82,9 @@ PRODUCT_PROPERTY_OVERRIDES += \
+ 
+ # Media
+ PRODUCT_PROPERTY_OVERRIDES += \
+-    debug.stagefright.ccodec=0 \
++    debug.stagefright.ccodec=4 \
+     debug.stagefright.omx_default_rank.sw-audio=1 \
+-    debug.stagefright.omx_default_rank=0 \
++    debug.stagefright.omx_default_rank=256 \
+     vendor.mediacodec.binder.size=6 \
+     vidc.enc.narrow.searchrange=1
+ 
+@@ -169,7 +178,6 @@ PRODUCT_PROPERTY_OVERRIDES += \
+ # System
+ PRODUCT_PROPERTY_OVERRIDES += \
+     persist.sys.binary_xml=false \
+-    ro.vndk.version=current
+ 
+ # Timeout failed shutdowns
+ PRODUCT_PROPERTY_OVERRIDES += \

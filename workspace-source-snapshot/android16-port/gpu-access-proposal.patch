@@ -1,0 +1,6 @@
+--- mainline-boot/ueventd.osprey.rc
++++ mainline-boot/ueventd.osprey.rc
+@@ -1 +1,2 @@
+-/dev/dri/* 0660 system graphics
++/dev/dri/card* 0660 system graphics
++/dev/dri/renderD* 0666 system graphics

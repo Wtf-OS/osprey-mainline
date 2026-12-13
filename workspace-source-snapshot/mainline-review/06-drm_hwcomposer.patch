@@ -1,0 +1,26 @@
+commit ca10cbbe74feb2d2f1854fb0ffbf7118730e18d2
+Author:     MrBoombastic <contact@amroz.xyz>
+AuthorDate: Fri Oct 9 02:20:38 2026 +0200
+Commit:     MrBoombastic <contact@amroz.xyz>
+CommitDate: Fri Oct 9 02:20:38 2026 +0200
+
+    fix(mainline): read legacy gralloc buffer metadata
+    
+    Change-Id: I14b434ad94abaed61dec917b0852b14fa22f0f80
+---
+ bufferinfo/legacy/BufferInfoMinigbm.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/bufferinfo/legacy/BufferInfoMinigbm.cpp b/bufferinfo/legacy/BufferInfoMinigbm.cpp
+index 4bc4358..adc0e9d 100644
+--- a/bufferinfo/legacy/BufferInfoMinigbm.cpp
++++ b/bufferinfo/legacy/BufferInfoMinigbm.cpp
+@@ -71,7 +71,7 @@ auto BufferInfoMinigbm::GetBoInfo(buffer_handle_t handle)
+   }
+ 
+   uint32_t usage{};
+-  if (gralloc_->perform(gralloc_, CROS_GRALLOC_DRM_GET_USAGE, handle, &usage) !=
++  if (gralloc_->perform(gralloc_, CROS_GRALLOC_DRM_GET_USAGE, 0U, &usage) !=
+       0) {
+     ALOGE(
+         "CROS_GRALLOC_DRM_GET_USAGE operation has failed. "

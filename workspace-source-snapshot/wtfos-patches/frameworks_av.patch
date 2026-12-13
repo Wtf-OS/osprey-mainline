@@ -1,0 +1,126 @@
+diff --git a/camera/cameraserver/cameraserver.rc b/camera/cameraserver/cameraserver.rc
+index 63fa2b0..8072be8 100644
+--- a/camera/cameraserver/cameraserver.rc
++++ b/camera/cameraserver/cameraserver.rc
+@@ -1,4 +1,5 @@
+ service cameraserver /system/bin/cameraserver
++    setenv LD_PRELOAD /system/lib/libshims_camera.so
+     class main
+     user cameraserver
+     group audio camera input drmrpc
+diff --git a/media/libstagefright/MediaCodecList.cpp b/media/libstagefright/MediaCodecList.cpp
+index 4ad3276..e2fc575 100644
+--- a/media/libstagefright/MediaCodecList.cpp
++++ b/media/libstagefright/MediaCodecList.cpp
+@@ -211,8 +211,9 @@ MediaCodecList::MediaCodecList(std::vector<MediaCodecListBuilderBase*> builders)
+             continue;
+         }
+         auto currentCheck = builder->buildMediaCodecList(&writer);
++        ALOGI("MediaCodecList: builder %p buildMediaCodecList returned %d", builder, currentCheck);
+         if (currentCheck != OK) {
+-            ALOGD("ignored failed builder");
++            ALOGW("ignored failed builder %p (err=%d)", builder, currentCheck);
+             continue;
+         } else {
+             mInitCheck = currentCheck;
+@@ -220,6 +221,7 @@ MediaCodecList::MediaCodecList(std::vector<MediaCodecListBuilderBase*> builders)
+     }
+     writer.writeGlobalSettings(mGlobalSettings);
+     writer.writeCodecInfos(&mCodecInfos);
++    ALOGI("MediaCodecList: total codecs in mCodecInfos = %zu", mCodecInfos.size());
+     std::stable_sort(
+             mCodecInfos.begin(),
+             mCodecInfos.end(),
+@@ -361,9 +363,13 @@ void MediaCodecList::findMatchingCodecs(
+ 
+     const sp<IMediaCodecList> list = getInstance();
+     if (list == nullptr) {
++        ALOGE("MediaCodecList: getInstance returned nullptr!");
+         return;
+     }
+ 
++    ALOGI("MediaCodecList: findMatchingCodecs(mime=%s, encoder=%d): total codecs in list = %zu",
++          mime, encoder, list->countCodecs());
++
+     size_t index = 0;
+     for (;;) {
+         ssize_t matchIndex =
+@@ -379,20 +385,21 @@ void MediaCodecList::findMatchingCodecs(
+         CHECK(info != nullptr);
+ 
+         AString componentName = info->getCodecName();
++        ALOGI("MediaCodecList: found candidate codec '%s'", componentName.c_str());
+ 
+         if (!codecHandlesFormat(mime, info, format)) {
+-            ALOGV("skipping codec '%s' which doesn't satisfy format %s",
+-                  componentName.c_str(), format->debugString(2).c_str());
++            ALOGI("MediaCodecList: skipping codec '%s' which doesn't satisfy format %s",
++                  componentName.c_str(), format ? format->debugString(2).c_str() : "(null)");
+             continue;
+         }
+ 
+         if ((flags & kHardwareCodecsOnly) && isSoftwareCodec(componentName)) {
+-            ALOGV("skipping SW codec '%s'", componentName.c_str());
++            ALOGI("MediaCodecList: skipping SW codec '%s'", componentName.c_str());
+             continue;
+         }
+ 
+         matches->push(componentName);
+-        ALOGV("matching '%s'", componentName.c_str());
++        ALOGI("MediaCodecList: accepted matching '%s'", componentName.c_str());
+     }
+ 
+     if (flags & kPreferSoftwareCodecs ||
+diff --git a/media/libstagefright/MediaCodecSource.cpp b/media/libstagefright/MediaCodecSource.cpp
+index b07f8f7..9326335 100644
+--- a/media/libstagefright/MediaCodecSource.cpp
++++ b/media/libstagefright/MediaCodecSource.cpp
+@@ -534,15 +534,20 @@ status_t MediaCodecSource::initEncoder() {
+                 ((mFlags & FLAG_PREFER_SOFTWARE_CODEC) ? MediaCodecList::kPreferSoftwareCodecs : 0),
+                 &matchingCodecs);
+ 
++        ALOGI("MediaCodecSource: findMatchingCodecs for %s found %zu codecs",
++              outputMIME.c_str(), matchingCodecs.size());
++
+         for (size_t ix = 0; ix < matchingCodecs.size(); ++ix) {
++            ALOGI("MediaCodecSource: candidate %zu: %s", ix, matchingCodecs[ix].c_str());
+             mEncoder = MediaCodec::CreateByComponentName(
+                     mCodecLooper, matchingCodecs[ix]);
+ 
+             if (mEncoder == NULL) {
++                ALOGE("MediaCodecSource: CreateByComponentName failed for %s", matchingCodecs[ix].c_str());
+                 continue;
+             }
+ 
+-            ALOGV("output format is '%s'", mOutputFormat->debugString(0).c_str());
++            ALOGI("MediaCodecSource: output format is '%s'", mOutputFormat->debugString(0).c_str());
+ 
+             mEncoderActivityNotify = new AMessage(kWhatEncoderActivity, mReflector);
+             mEncoder->setCallback(mEncoderActivityNotify);
+@@ -554,8 +559,10 @@ status_t MediaCodecSource::initEncoder() {
+                         MediaCodec::CONFIGURE_FLAG_ENCODE);
+ 
+             if (err == OK) {
++                ALOGI("MediaCodecSource: configure succeeded on %s", matchingCodecs[ix].c_str());
+                 break;
+             }
++            ALOGE("MediaCodecSource: configure failed on %s: %d", matchingCodecs[ix].c_str(), err);
+             mEncoder->release();
+             mEncoder = NULL;
+         }
+diff --git a/services/camera/libcameraservice/device3/Camera3OutputStream.cpp b/services/camera/libcameraservice/device3/Camera3OutputStream.cpp
+index 83c8a38..d4e0b83 100644
+--- a/services/camera/libcameraservice/device3/Camera3OutputStream.cpp
++++ b/services/camera/libcameraservice/device3/Camera3OutputStream.cpp
+@@ -551,6 +551,11 @@ status_t Camera3OutputStream::configureConsumerQueueLocked(bool allowPreviewResp
+     mTraceFirstBuffer = true;
+ 
+     ALOG_ASSERT(mConsumer != 0, "mConsumer should never be NULL");
++    if (mConsumer == 0) {
++        ALOGE("%s: mConsumer is NULL for stream %d (legacy HAL / slow surface), aborting configure",
++                __FUNCTION__, mId);
++        return NO_INIT;
++    }
+ 
+     // Configure consumer-side ANativeWindow interface. The listener may be used
+     // to notify buffer manager (if it is used) of the returned buffers.

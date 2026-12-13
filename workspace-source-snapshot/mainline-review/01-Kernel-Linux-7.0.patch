@@ -1,0 +1,5022 @@
+commit 5e12a900d44ba21219b1d993c2a5611cb9c8e20a
+Author:     MrBoombastic <contact@amroz.xyz>
+AuthorDate: Fri Oct 9 02:20:37 2026 +0200
+Commit:     MrBoombastic <contact@amroz.xyz>
+CommitDate: Fri Oct 9 02:20:37 2026 +0200
+
+    feat(mainline): checkpoint osprey hardware support
+    
+    Preserve the experimental Linux 7.0 panel, camera, flash, charging,
+    USB and device-tree work used by the mainline probe.
+    
+    This is a checkpoint, not a claim of production readiness.
+    The downstream Motorola 3.10 tree is untouched.
+---
+ .../msm8916-motorola-osprey-camera-id-probe.dts    |   79 ++
+ .../qcom/msm8916-motorola-osprey-camera-probe.dts  |   92 ++
+ .../dts/qcom/msm8916-motorola-osprey-gpu-probe.dts |    3 +
+ .../msm8916-motorola-osprey-native-audio-probe.dts |   35 +
+ .../qcom/msm8916-motorola-osprey-native-probe.dts  |    7 +
+ .../msm8916-motorola-osprey-native-wifi-probe.dts  |    3 +
+ .../dts/qcom/msm8916-motorola-osprey-probe.dts     |   24 +
+ arch/arm64/configs/osprey-android-netfilter.config |   21 +
+ arch/arm64/configs/osprey-native-audio.config      |    8 +
+ .../msm8916-generated/panel-motorola-osprey-inx.c  |   31 +-
+ drivers/gpu/drm/sysfb/drm_sysfb_modeset.c          |   19 +
+ drivers/leds/flash/Kconfig                         |    6 +
+ drivers/leds/flash/Makefile                        |    2 +
+ drivers/leds/flash/leds-sky81296.c                 |  125 ++
+ drivers/media/i2c/Kconfig                          |   22 +
+ drivers/media/i2c/Makefile                         |    5 +
+ drivers/media/i2c/ak7375.c                         |    4 +-
+ drivers/media/i2c/osprey-camera-id.c               |  143 ++
+ drivers/media/i2c/s5k3m2-stock-mode.inc            |   50 +
+ drivers/media/i2c/s5k3m2-stock.h                   | 1449 ++++++++++++++++++++
+ drivers/media/i2c/s5k3m2.c                         |  911 ++++++++++++
+ drivers/media/i2c/s5k5e2.c                         | 1011 ++++++++++++++
+ drivers/media/platform/qcom/camss/camss-vfe.c      |    8 +
+ drivers/phy/qualcomm/phy-qcom-usb-hs.c             |   14 +-
+ drivers/power/supply/Kconfig                       |    6 +
+ drivers/power/supply/Makefile                      |    2 +
+ drivers/power/supply/fan54046-monitor.c            |  208 +++
+ drivers/power/supply/fan5404x-motorola.inc         |  380 +++++
+ 28 files changed, 4658 insertions(+), 10 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-camera-id-probe.dts b/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-camera-id-probe.dts
+new file mode 100644
+index 000000000..7e7ed92f9
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-camera-id-probe.dts
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include "msm8916-motorola-osprey-native-audio-probe.dts"
++/ {
++ model = "Motorola Moto G 2015 mainline camera identification";
++};
++&pm8916_rpm_regulators {
++ pm8916_camera_vio: l10 {
++  regulator-min-microvolt = <1800000>;
++  regulator-max-microvolt = <1800000>;
++ };
++ pm8916_camera_vaf: l17 {
++  regulator-min-microvolt = <2850000>;
++  regulator-max-microvolt = <2850000>;
++ };
++};
++&cci { status = "okay"; };
++&cci_i2c0 {
++ rear_camera: rear-camera@2d {
++  compatible = "motorola,osprey-camera-id";
++  reg = <0x2d>;
++  clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
++  assigned-clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
++  assigned-clock-rates = <23880000>;
++  reset-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
++  analog-enable-gpios = <&tlmm 33 GPIO_ACTIVE_HIGH>;
++  digital-enable-gpios = <&tlmm 81 GPIO_ACTIVE_HIGH>;
++  vio-supply = <&pm8916_camera_vio>;
++  vaf-supply = <&pm8916_camera_vaf>;
++  pinctrl-names = "default";
++  pinctrl-0 = <&osprey_camera_rear>;
++  port {
++   s5k3m2_ep: endpoint {
++    /* Remote side is wired in the camera-probe tree; the standalone
++     * ID tree leaves it unconnected. Lane 1 is the clock lane. */
++    data-lanes = <0 2 3 4>;
++   };
++  };
++ };
++ front-camera@10 {
++  compatible = "motorola,osprey-camera-id";
++  reg = <0x10>;
++  clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
++  reset-gpios = <&tlmm 28 GPIO_ACTIVE_LOW>;
++  digital-enable-gpios = <&tlmm 79 GPIO_ACTIVE_HIGH>;
++  vio-supply = <&pm8916_camera_vio>;
++  pinctrl-names = "default";
++  pinctrl-0 = <&osprey_camera_front>;
++ };
++};
++&tlmm {
++ osprey_camera_rear: osprey-camera-rear-state {
++  mclk-pins {
++   pins = "gpio26";
++   function = "cam_mclk0";
++   drive-strength = <2>;
++   bias-disable;
++  };
++  control-pins {
++   pins = "gpio33", "gpio35", "gpio81";
++   function = "gpio";
++   drive-strength = <2>;
++   bias-disable;
++  };
++ };
++ osprey_camera_front: osprey-camera-front-state {
++  mclk-pins {
++   pins = "gpio27";
++   function = "cam_mclk1";
++   drive-strength = <2>;
++   bias-disable;
++  };
++  control-pins {
++   pins = "gpio28", "gpio79";
++   function = "gpio";
++   drive-strength = <2>;
++   bias-disable;
++  };
++ };
++};
+diff --git a/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-camera-probe.dts b/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-camera-probe.dts
+new file mode 100644
+index 000000000..bda7d5b8d
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-camera-probe.dts
+@@ -0,0 +1,92 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include "msm8916-motorola-osprey-camera-id-probe.dts"
++/ {
++	model = "Motorola Moto G 2015 mainline camera streaming";
++};
++&camss {
++	status = "okay";
++	ports {
++		port@0 {
++			csiphy0_ep: endpoint {
++				/* Lane 1 is the clock lane on this PHY. */
++				data-lanes = <0 2 3 4>;
++				remote-endpoint = <&s5k3m2_ep>;
++			};
++		};
++	};
++};
++&cci { status = "okay"; };
++&rear_camera {
++	compatible = "samsung,s5k3m2";
++	port {
++		endpoint {
++			link-frequencies = /bits/ 64 <400000000 450000000 487000000 550000000 600000000>;
++			remote-endpoint = <&csiphy0_ep>;
++		};
++	};
++};
++
++&cci_i2c0 {
++    rear_lens: lens@c {
++        compatible = "asahi-kasei,ak7345";
++        reg = <0x0c>;
++        vdd-supply = <&pm8916_camera_vaf>;
++        vio-supply = <&pm8916_camera_vio>;
++    };
++};
++&rear_camera {
++    lens-focus = <&rear_lens>;
++};
++
++
++/ {
++    camera_vana: regulator-camera-vana {
++        compatible = "regulator-fixed";
++        regulator-name = "camera-vana";
++        gpio = <&tlmm 33 GPIO_ACTIVE_HIGH>;
++        enable-active-high;
++        startup-delay-us = <1000>;
++    };
++};
++&rear_camera {
++    /delete-property/ analog-enable-gpios;
++    vana-supply = <&camera_vana>;
++    orientation = <1>;
++    rotation = <90>;
++};
++&cci_i2c0 {
++    front_camera: front-camera@10 {
++        compatible = "samsung,s5k5e2";
++        assigned-clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
++        assigned-clock-rates = <23880000>;
++        vana-supply = <&camera_vana>;
++        avdd-supply = <&pm8916_camera_vaf>;
++        orientation = <0>;
++        rotation = <270>;
++        port {
++            s5k5e2_ep: endpoint {
++                data-lanes = <0 2>;
++                link-frequencies = /bits/ 64 <450000000>;
++                remote-endpoint = <&csiphy1_ep>;
++            };
++        };
++    };
++};
++&camss {
++    ports {
++        port@1 {
++            csiphy1_ep: endpoint {
++                data-lanes = <0 2>;
++                remote-endpoint = <&s5k5e2_ep>;
++            };
++        };
++    };
++};
++
++&cci_i2c0 {
++    flash@37 {
++        compatible = "skyworks,sky81296";
++        reg = <0x37>;
++        enable-gpios = <&tlmm 32 GPIO_ACTIVE_HIGH>;
++    };
++};
+diff --git a/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-gpu-probe.dts b/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-gpu-probe.dts
+new file mode 100644
+index 000000000..584a5550f
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-gpu-probe.dts
+@@ -0,0 +1,3 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include "msm8916-motorola-osprey-probe.dts"
++&gpu { status = "okay"; };
+diff --git a/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-native-audio-probe.dts b/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-native-audio-probe.dts
+new file mode 100644
+index 000000000..bb2230267
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-native-audio-probe.dts
+@@ -0,0 +1,35 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include "msm8916-motorola-osprey-native-wifi-probe.dts"
++#include <dt-bindings/sound/apq8016-lpass.h>
++&blsp_i2c1 {
++ fan_charger: charger@6b {
++  compatible = "fairchild,fan54046-monitor";
++  reg = <0x6b>;
++ };
++ battery@36 { power-supplies = <&fan_charger>; };
++};
++&mpss { status = "disabled"; };
++&apr { status = "disabled"; };
++&bam_dmux { status = "disabled"; };
++&lpass { status = "okay"; };
++&sound {
++ compatible = "qcom,apq8016-sbc-sndcard";
++ model = "osprey-mainline";
++ /delete-node/ frontend0-dai-link;
++ /delete-node/ frontend1-dai-link;
++ /delete-node/ frontend2-dai-link;
++ /delete-node/ frontend3-dai-link;
++ /delete-node/ frontend4-dai-link;
++ /delete-node/ backend0-dai-link;
++ /delete-node/ backend1-dai-link;
++ primary-dai-link {
++  link-name = "WCD";
++  cpu { sound-dai = <&lpass MI2S_PRIMARY>; };
++  codec { sound-dai = <&lpass_codec 0>, <&pm8916_codec 0>; };
++ };
++ tertiary-dai-link {
++  link-name = "WCD-Capture";
++  cpu { sound-dai = <&lpass MI2S_TERTIARY>; };
++  codec { sound-dai = <&lpass_codec 1>, <&pm8916_codec 1>; };
++ };
++};
+diff --git a/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-native-probe.dts b/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-native-probe.dts
+new file mode 100644
+index 000000000..1269b87e2
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-native-probe.dts
+@@ -0,0 +1,7 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include "msm8916-motorola-osprey-probe.dts"
++&gpu { status = "okay"; };
++&mdss { status = "okay"; };
++&mdss_dsi0 {
++    panel@0 { compatible = "motorola,osprey-panel-inx"; };
++};
+diff --git a/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-native-wifi-probe.dts b/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-native-wifi-probe.dts
+new file mode 100644
+index 000000000..77cc745c7
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-native-wifi-probe.dts
+@@ -0,0 +1,3 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include "msm8916-motorola-osprey-native-probe.dts"
++&wcnss { status = "okay"; };
+diff --git a/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-probe.dts b/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-probe.dts
+new file mode 100644
+index 000000000..cce211c6f
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/msm8916-motorola-osprey-probe.dts
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include "msm8916-motorola-osprey.dts"
++
++/ {
++    reserved-memory {
++        // TWRP 3.10 reads its console at 0xaf020000 (256 KiB).
++        ramoops@af000000 {
++            compatible = "ramoops";
++            reg = <0x0 0xaf000000 0x0 0x60000>;
++            record-size = <0x20000>;
++            console-size = <0x40000>;
++            ecc-size = <0>;
++        };
++        twrp-annotation@af060000 {
++            reg = <0x0 0xaf060000 0x0 0x20000>;
++            no-map;
++        };
++    };
++};
++
++&gpu { status = "disabled"; };
++&mdss { status = "disabled"; };
++&venus { status = "disabled"; };
++&wcnss { status = "disabled"; };
+diff --git a/arch/arm64/configs/osprey-android-netfilter.config b/arch/arm64/configs/osprey-android-netfilter.config
+new file mode 100644
+index 000000000..cbc46a25a
+--- /dev/null
++++ b/arch/arm64/configs/osprey-android-netfilter.config
+@@ -0,0 +1,21 @@
++# ARM32 Android iptables on ARM64 mainline; tables available before netd.
++CONFIG_NETFILTER_XTABLES_COMPAT=y
++CONFIG_IP_NF_IPTABLES_LEGACY=y
++CONFIG_IP6_NF_IPTABLES_LEGACY=y
++CONFIG_IP_NF_FILTER=y
++CONFIG_IP6_NF_FILTER=y
++CONFIG_IP_NF_MANGLE=y
++CONFIG_IP6_NF_MANGLE=y
++CONFIG_IP_NF_RAW=y
++CONFIG_IP6_NF_RAW=y
++CONFIG_IP_NF_NAT=y
++CONFIG_IP6_NF_NAT=y
++CONFIG_IP_NF_TARGET_REJECT=y
++CONFIG_IP6_NF_TARGET_REJECT=y
++CONFIG_IP_NF_TARGET_MASQUERADE=y
++CONFIG_IP6_NF_TARGET_MASQUERADE=y
++CONFIG_NETFILTER_XT_NAT=y
++CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y
++CONFIG_NETFILTER_XT_TARGET_CHECKSUM=y
++CONFIG_NETFILTER_XT_TARGET_LOG=y
++CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
+diff --git a/arch/arm64/configs/osprey-native-audio.config b/arch/arm64/configs/osprey-native-audio.config
+new file mode 100644
+index 000000000..6dec9633d
+--- /dev/null
++++ b/arch/arm64/configs/osprey-native-audio.config
+@@ -0,0 +1,8 @@
++CONFIG_SOUND=y
++CONFIG_SND=m
++CONFIG_SND_SOC=m
++CONFIG_SND_SOC_QCOM=m
++CONFIG_SND_SOC_APQ8016_SBC=m
++CONFIG_SND_SOC_MSM8916_WCD_ANALOG=m
++CONFIG_SND_SOC_MSM8916_WCD_DIGITAL=m
++CONFIG_CHARGER_FAN54046_MONITOR=m
+diff --git a/drivers/gpu/drm/panel/msm8916-generated/panel-motorola-osprey-inx.c b/drivers/gpu/drm/panel/msm8916-generated/panel-motorola-osprey-inx.c
+index 8aac5c53a..84b96f6f9 100644
+--- a/drivers/gpu/drm/panel/msm8916-generated/panel-motorola-osprey-inx.c
++++ b/drivers/gpu/drm/panel/msm8916-generated/panel-motorola-osprey-inx.c
+@@ -3,6 +3,7 @@
+ // Generated with linux-mdss-dsi-panel-driver-generator from vendor device tree:
+ //   Copyright (c) 2013, The Linux Foundation. All rights reserved. (FIXME)
+ 
++#include <linux/backlight.h>
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/mod_devicetable.h>
+@@ -21,6 +22,7 @@ struct inx_500_v0 {
+ 	struct mipi_dsi_device *dsi;
+ 	struct regulator_bulk_data *supplies;
+ 	struct gpio_desc *reset_gpio;
++	bool prepared;
+ };
+ 
+ static const struct regulator_bulk_data inx_500_v0_supplies[] = {
+@@ -59,7 +61,7 @@ static int inx_500_v0_on(struct inx_500_v0 *ctx)
+ 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xea, 0x09);
+ 	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+ 	mipi_dsi_msleep(&dsi_ctx, 120);
+-	mipi_dsi_dcs_set_display_brightness_multi(&dsi_ctx, 0x00cf);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, 0xcf);
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
+ 				     0x2c);
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_POWER_SAVE, 0x01);
+@@ -80,6 +82,22 @@ static int inx_500_v0_off(struct inx_500_v0 *ctx)
+ 	return dsi_ctx.accum_err;
+ }
+ 
++static int inx_500_v0_backlight_update(struct backlight_device *bl)
++{
++ struct inx_500_v0 *ctx = bl_get_data(bl);
++ u8 brightness = backlight_get_brightness(bl);
++ ssize_t ret;
++ if (!ctx->prepared) return 0;
++ /* Osprey uses one 8-bit DCS brightness byte, as in Motorola 3.10. */
++ ret = mipi_dsi_dcs_write(ctx->dsi, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
++                          &brightness, sizeof(brightness));
++ return ret < 0 ? ret : 0;
++}
++
++static const struct backlight_ops inx_500_v0_backlight_ops = {
++ .update_status = inx_500_v0_backlight_update,
++};
++
+ static int inx_500_v0_prepare(struct drm_panel *panel)
+ {
+ 	struct inx_500_v0 *ctx = to_inx_500_v0(panel);
+@@ -102,6 +120,7 @@ static int inx_500_v0_prepare(struct drm_panel *panel)
+ 		return ret;
+ 	}
+ 
++	ctx->prepared = true;
+ 	return 0;
+ }
+ 
+@@ -111,6 +130,7 @@ static int inx_500_v0_unprepare(struct drm_panel *panel)
+ 	struct device *dev = &ctx->dsi->dev;
+ 	int ret;
+ 
++	ctx->prepared = false;
+ 	ret = inx_500_v0_off(ctx);
+ 	if (ret < 0)
+ 		dev_err(dev, "Failed to un-initialize panel: %d\n", ret);
+@@ -153,6 +173,8 @@ static int inx_500_v0_probe(struct mipi_dsi_device *dsi)
+ 	struct device *dev = &dsi->dev;
+ 	struct inx_500_v0 *ctx;
+ 	int ret;
++	struct backlight_properties props = { .type = BACKLIGHT_RAW,
++		.max_brightness = 255, .brightness = 207 };
+ 
+ 	ctx = devm_drm_panel_alloc(dev, struct inx_500_v0, panel,
+ 				   &inx_500_v0_panel_funcs,
+@@ -183,9 +205,10 @@ static int inx_500_v0_probe(struct mipi_dsi_device *dsi)
+ 
+ 	ctx->panel.prepare_prev_first = true;
+ 
+-	ret = drm_panel_of_backlight(&ctx->panel);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "Failed to get backlight\n");
++	ctx->panel.backlight = devm_backlight_device_register(dev, "osprey-backlight",
++		dev, ctx, &inx_500_v0_backlight_ops, &props);
++	if (IS_ERR(ctx->panel.backlight))
++		return PTR_ERR(ctx->panel.backlight);
+ 
+ 	drm_panel_add(&ctx->panel);
+ 
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+index 808b1eda8..ba3a7d36e 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+@@ -1,6 +1,9 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ 
+ #include <linux/export.h>
++#include <linux/ktime.h>
++#include <linux/moduleparam.h>
++#include <linux/ftrace.h>
+ #include <linux/slab.h>
+ 
+ #include <drm/drm_atomic.h>
+@@ -18,6 +21,10 @@
+ 
+ #include "drm_sysfb_helper.h"
+ 
++/* Diagnostic only: leave framebuffer timing and contents unchanged. */
++static bool profile_blit;
++module_param_named(profile_blit, profile_blit, bool, 0600);
++
+ struct drm_display_mode drm_sysfb_mode(unsigned int width,
+ 				       unsigned int height,
+ 				       unsigned int width_mm,
+@@ -343,6 +350,9 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 	struct drm_atomic_helper_damage_iter iter;
+ 	struct drm_rect damage;
+ 	int ret, idx;
++	bool profile = READ_ONCE(profile_blit);
++	u64 start_ns = profile ? ktime_get_ns() : 0;
++	u64 blit_ns = 0, pixels = 0;
+ 
+ 	ret = drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);
+ 	if (ret)
+@@ -355,18 +365,27 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 	drm_atomic_for_each_plane_damage(&iter, &damage) {
+ 		struct iosys_map dst = sysfb->fb_addr;
+ 		struct drm_rect dst_clip = plane_state->dst;
++		u64 blit_start;
+ 
+ 		if (!drm_rect_intersect(&dst_clip, &damage))
+ 			continue;
+ 
+ 		iosys_map_incr(&dst, drm_fb_clip_offset(dst_pitch, dst_format, &dst_clip));
++		blit_start = profile ? ktime_get_ns() : 0;
+ 		blit_to_crtc(&dst, &dst_pitch, shadow_plane_state->data, fb, &damage,
+ 			     &shadow_plane_state->fmtcnv_state);
++		if (profile) {
++			blit_ns += ktime_get_ns() - blit_start;
++			pixels += (u64)drm_rect_width(&damage) * drm_rect_height(&damage);
++		}
+ 	}
+ 
+ 	drm_dev_exit(idx);
+ out_drm_gem_fb_end_cpu_access:
+ 	drm_gem_fb_end_cpu_access(fb, DMA_FROM_DEVICE);
++	if (profile)
++		trace_printk("sysfb_blit fb=%u blit_ns=%llu total_ns=%llu pixels=%llu\n",
++			     fb->base.id, blit_ns, ktime_get_ns() - start_ns, pixels);
+ }
+ EXPORT_SYMBOL(drm_sysfb_plane_helper_atomic_update);
+ 
+diff --git a/drivers/leds/flash/Kconfig b/drivers/leds/flash/Kconfig
+index 5e08102a6..f2d5ae28b 100644
+--- a/drivers/leds/flash/Kconfig
++++ b/drivers/leds/flash/Kconfig
+@@ -145,3 +145,9 @@ config LEDS_TPS6131X
+ 	  This driver can be built as a module, it will be called "leds-tps6131x".
+ 
+ endif # LEDS_CLASS_FLASH
++
++config LEDS_SKY81296
++	tristate "Osprey SKY81296 flash"
++	depends on I2C && GPIOLIB
++	select REGMAP_I2C
++	select LEDS_CLASS_FLASH
+diff --git a/drivers/leds/flash/Makefile b/drivers/leds/flash/Makefile
+index 712fb737a..9502a8654 100644
+--- a/drivers/leds/flash/Makefile
++++ b/drivers/leds/flash/Makefile
+@@ -13,3 +13,5 @@ obj-$(CONFIG_LEDS_RT8515)	+= leds-rt8515.o
+ obj-$(CONFIG_LEDS_SGM3140)	+= leds-sgm3140.o
+ obj-$(CONFIG_LEDS_SY7802)	+= leds-sy7802.o
+ obj-$(CONFIG_LEDS_TPS6131X)	+= leds-tps6131x.o
++
++obj-$(CONFIG_LEDS_SKY81296) += leds-sky81296.o
+diff --git a/drivers/leds/flash/leds-sky81296.c b/drivers/leds/flash/leds-sky81296.c
+new file mode 100644
+index 000000000..786a9c745
+--- /dev/null
++++ b/drivers/leds/flash/leds-sky81296.c
+@@ -0,0 +1,125 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Osprey SKY81296; register sequence from Motorola's camera_v2 driver. */
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/led-class-flash.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/regmap.h>
++
++struct sky81296 {
++	struct led_classdev_flash flash;
++	struct regmap *map;
++	struct gpio_desc *enable;
++	struct mutex lock;
++};
++
++static int sky_torch(struct led_classdev *led, enum led_brightness level)
++{
++	struct sky81296 *sky = container_of(led, struct sky81296, flash.led_cdev);
++	int ret;
++
++	mutex_lock(&sky->lock);
++	ret = regmap_write(sky->map, 0x04, 0);
++	if (!ret && level) {
++		/* 25, 50, or 75 mA per LED; at most 150 mA total. */
++		ret = regmap_write(sky->map, 0x03, (level - 1) * 0x11);
++		if (!ret)
++			ret = regmap_write(sky->map, 0x04, 0x11);
++	}
++	mutex_unlock(&sky->lock);
++	return ret;
++}
++
++static int sky_strobe(struct led_classdev_flash *flash, bool state)
++{
++	struct sky81296 *sky = container_of(flash, struct sky81296, flash);
++	int ret;
++
++	mutex_lock(&sky->lock);
++	/* Hardware timeout is 760 ms. Never leave high-current mode latched. */
++	ret = regmap_write(sky->map, 0x04, state ? 0x22 : 0);
++	mutex_unlock(&sky->lock);
++	return ret;
++}
++
++static int sky_strobe_get(struct led_classdev_flash *flash, bool *state)
++{
++	struct sky81296 *sky = container_of(flash, struct sky81296, flash);
++	unsigned int value;
++	int ret = regmap_read(sky->map, 0x04, &value);
++
++	if (!ret)
++		*state = (value & 0x22) != 0;
++	return ret;
++}
++
++static const struct led_flash_ops sky_ops = {
++	.strobe_set = sky_strobe,
++	.strobe_get = sky_strobe_get,
++};
++
++static void sky_disable(void *data)
++{
++	struct sky81296 *sky = data;
++	regmap_write(sky->map, 0x04, 0);
++	gpiod_set_value_cansleep(sky->enable, 0);
++}
++
++static int sky_probe(struct i2c_client *client)
++{
++	static const struct regmap_config config = {
++		.reg_bits = 8, .val_bits = 8, .max_register = 0x08,
++	};
++	static const struct reg_sequence init[] = {
++		{ 0x00, 0x01 }, { 0x01, 0x01 }, /* 300 mA each, below stock 750 */
++		{ 0x02, 0x88 }, /* stock hardware timeout: 760 ms */
++		{ 0x03, 0x11 }, { 0x04, 0x00 }, { 0x05, 0x01 },
++		{ 0x06, 0x21 }, { 0x07, 0x11 }, { 0x08, 0x11 },
++	};
++	struct sky81296 *sky;
++	int ret;
++
++	sky = devm_kzalloc(&client->dev, sizeof(*sky), GFP_KERNEL);
++	if (!sky)
++		return -ENOMEM;
++	mutex_init(&sky->lock);
++	sky->map = devm_regmap_init_i2c(client, &config);
++	if (IS_ERR(sky->map))
++		return PTR_ERR(sky->map);
++	sky->enable = devm_gpiod_get(&client->dev, "enable", GPIOD_OUT_HIGH);
++	if (IS_ERR(sky->enable))
++		return dev_err_probe(&client->dev, PTR_ERR(sky->enable), "enable GPIO\n");
++	ret = devm_add_action_or_reset(&client->dev, sky_disable, sky);
++	if (ret)
++		return ret;
++	usleep_range(1000, 2000);
++	ret = regmap_multi_reg_write(sky->map, init, ARRAY_SIZE(init));
++	if (ret)
++		return dev_err_probe(&client->dev, ret, "initialization\n");
++	sky->flash.led_cdev.name = "osprey:flash";
++	sky->flash.led_cdev.max_brightness = 3;
++	sky->flash.led_cdev.brightness_set_blocking = sky_torch;
++	sky->flash.led_cdev.flags = LED_DEV_CAP_FLASH;
++	sky->flash.ops = &sky_ops;
++	sky->flash.brightness = (struct led_flash_setting) {
++		.min = 600000, .max = 600000, .step = 1, .val = 600000,
++	};
++	sky->flash.timeout = (struct led_flash_setting) {
++		.min = 760000, .max = 760000, .step = 1, .val = 760000,
++	};
++	return devm_led_classdev_flash_register(&client->dev, &sky->flash);
++}
++
++static const struct of_device_id sky_match[] = {
++	{ .compatible = "skyworks,sky81296" }, { }
++};
++MODULE_DEVICE_TABLE(of, sky_match);
++static struct i2c_driver sky_driver = {
++	.driver = { .name = "sky81296", .of_match_table = sky_match },
++	.probe = sky_probe,
++};
++module_i2c_driver(sky_driver);
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("Motorola Osprey SKY81296 torch and flash");
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index 5eb1e0e0a..ae2d9c048 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -756,6 +756,16 @@ config VIDEO_S5C73M3
+ 	  This is a V4L2 sensor driver for Samsung S5C73M3
+ 	  8 Mpixel camera.
+ 
++config VIDEO_S5K3M2
++	tristate "Samsung S5K3M2 sensor support"
++	select V4L2_CCI_I2C
++	help
++	  This is a V4L2 sensor driver for Samsung S5K3M2 13MP raw
++	  camera sensor (Motorola Moto G 2015 rear camera).
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called s5k3m2.
++
+ config VIDEO_S5K3M5
+ 	tristate "Samsung S5K3M5 sensor support"
+ 	select V4L2_CCI_I2C
+@@ -1764,3 +1774,15 @@ config VIDEO_MAX96717
+ endmenu
+ 
+ endif # VIDEO_DEV
++
++config VIDEO_OSPREY_CAMERA_ID
++ tristate "Motorola Osprey sensor ID diagnostic"
++ depends on I2C && GPIOLIB && COMMON_CLK
++ help
++   Power the known Osprey sensors, read their IDs, then power them down.
++   Diagnostic only; this does not implement V4L2 capture or register writes.
++
++config VIDEO_S5K5E2
++    tristate "Osprey Samsung S5K5E2 front sensor"
++    depends on I2C && VIDEO_DEV
++    select V4L2_CCI_I2C
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index a3a6396df..796f06fda 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -126,6 +126,7 @@ obj-$(CONFIG_VIDEO_RDACM20) += rdacm20.o
+ obj-$(CONFIG_VIDEO_RDACM21) += rdacm21.o
+ obj-$(CONFIG_VIDEO_RJ54N1) += rj54n1cb0c.o
+ obj-$(CONFIG_VIDEO_S5C73M3) += s5c73m3/
++obj-$(CONFIG_VIDEO_S5K3M2) += s5k3m2.o
+ obj-$(CONFIG_VIDEO_S5K3M5) += s5k3m5.o
+ obj-$(CONFIG_VIDEO_S5K5BAF) += s5k5baf.o
+ obj-$(CONFIG_VIDEO_S5K6A3) += s5k6a3.o
+@@ -169,3 +170,7 @@ obj-$(CONFIG_VIDEO_VP27SMPX) += vp27smpx.o
+ obj-$(CONFIG_VIDEO_VPX3220) += vpx3220.o
+ obj-$(CONFIG_VIDEO_WM8739) += wm8739.o
+ obj-$(CONFIG_VIDEO_WM8775) += wm8775.o
++
++obj-$(CONFIG_VIDEO_OSPREY_CAMERA_ID) += osprey-camera-id.o
++
++obj-$(CONFIG_VIDEO_S5K5E2) += s5k5e2.o
+diff --git a/drivers/media/i2c/ak7375.c b/drivers/media/i2c/ak7375.c
+index 9a2432cea..68c7446ae 100644
+--- a/drivers/media/i2c/ak7375.c
++++ b/drivers/media/i2c/ak7375.c
+@@ -216,9 +216,9 @@ static int ak7375_probe(struct i2c_client *client)
+ 	if (ret < 0)
+ 		goto err_cleanup;
+ 
+-	pm_runtime_set_active(&client->dev);
++	/* Probe has not enabled the supplies or touched the actuator. */
++	pm_runtime_set_suspended(&client->dev);
+ 	pm_runtime_enable(&client->dev);
+-	pm_runtime_idle(&client->dev);
+ 
+ 	return 0;
+ 
+diff --git a/drivers/media/i2c/osprey-camera-id.c b/drivers/media/i2c/osprey-camera-id.c
+new file mode 100644
+index 000000000..a02684c9f
+--- /dev/null
++++ b/drivers/media/i2c/osprey-camera-id.c
+@@ -0,0 +1,143 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Osprey sensor identification only: no mode writes, no streaming. */
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/regulator/consumer.h>
++
++static bool front_scan = false;
++module_param(front_scan, bool, 0444);
++MODULE_PARM_DESC(front_scan, "power the front sensor and scan CCI bus addresses");
++
++static int osprey_camera_id_probe(struct i2c_client *client)
++{
++ struct device *dev = &client->dev;
++ bool rear = client->addr == 0x2d, io_on = false, af_on = false, clk_on = false;
++ struct gpio_desc *reset, *digital, *analog = NULL;
++ struct regulator *io, *af = NULL;
++ struct clk *mclk;
++ u8 address[2] = {0, 0}, value[2];
++ struct i2c_msg messages[] = {
++  { .addr = client->addr, .len = sizeof(address), .buf = address },
++  { .addr = client->addr, .flags = I2C_M_RD, .len = sizeof(value), .buf = value },
++ };
++ unsigned int id, expected = rear ? 0x30d2 : 0x5e20;
++ int ret;
++
++  reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++ if (IS_ERR(reset)) return dev_err_probe(dev, PTR_ERR(reset), "reset GPIO\n");
++ digital = devm_gpiod_get(dev, "digital-enable", GPIOD_OUT_LOW);
++ if (IS_ERR(digital)) return dev_err_probe(dev, PTR_ERR(digital), "digital GPIO\n");
++ analog = devm_gpiod_get_optional(dev, "analog-enable", GPIOD_OUT_LOW);
++ if (IS_ERR(analog)) return dev_err_probe(dev, PTR_ERR(analog), "analog GPIO\n");
++ /* NOTE: on osprey the front sensor shares rear VANA (gpio33) and stays
++  * silent without it. Only one node may own gpio33, so a stock-faithful
++  * tree (front without analog) cannot ID the front sensor. Verified by a
++  * scan build with rear disabled: front at 0x10 answered 0x5E20 once
++  * gpio33 was driven. Real camera support needs one combined power driver
++  * for both sensors instead of per-sensor GPIO claims. */
++ if (rear) {
++  af = devm_regulator_get(dev, "vaf");
++  if (IS_ERR(af)) return dev_err_probe(dev, PTR_ERR(af), "autofocus supply\n");
++ }
++ io = devm_regulator_get(dev, "vio");
++ if (IS_ERR(io)) return dev_err_probe(dev, PTR_ERR(io), "IO supply\n");
++ mclk = devm_clk_get(dev, NULL);
++ if (IS_ERR(mclk)) return dev_err_probe(dev, PTR_ERR(mclk), "sensor clock\n");
++ ret = clk_set_rate(mclk, 23880000);
++ if (ret) return dev_err_probe(dev, ret, "clock rate\n");
++
++ /* Sequence recovered from this device's ARM32 sensor libraries;
++  * stock DTS runs both sensors at 23.88 MHz, clock before reset. */
++ usleep_range(1000, 1500);
++ if (!rear)
++  gpiod_set_value_cansleep(digital, 1);
++ else if (analog)
++  gpiod_set_value_cansleep(analog, 1);
++ usleep_range(1000, 1500);
++ ret = regulator_enable(io);
++ if (ret) goto power_down;
++ io_on = true;
++ usleep_range(1000, 1500);
++ if (!rear && analog)
++  gpiod_set_value_cansleep(analog, 1);
++ else
++  gpiod_set_value_cansleep(digital, 1);
++ usleep_range(1000, 1500);
++ if (rear) {
++  ret = regulator_enable(af);
++  if (ret) goto power_down;
++  af_on = true;
++  usleep_range(1000, 1500);
++ }
++ ret = clk_prepare_enable(mclk);
++ if (ret) goto power_down;
++ clk_on = true;
++ usleep_range(2000, 2500);
++ gpiod_set_value_cansleep(reset, 0);
++ if (rear)
++  usleep_range(1000, 1500);
++ else
++  msleep(30);
++ usleep_range(1000, 1500);
++ if (!rear && front_scan) {
++  int addr, found = 0;
++  for (addr = 0x08; addr <= 0x77; addr++) {
++   u8 w[2] = {0, 0}, r[2];
++   struct i2c_msg scan[] = {
++    { .addr = addr, .len = sizeof(w), .buf = w },
++    { .addr = addr, .flags = I2C_M_RD, .len = sizeof(r), .buf = r },
++   };
++   if (addr == 0x2d)
++    continue;
++   if (i2c_transfer(client->adapter, scan, ARRAY_SIZE(scan)) == ARRAY_SIZE(scan)) {
++    dev_info(dev, "scan: ACK at 0x%02x, bytes 0x%02x%02x\n", addr, r[0], r[1]);
++    found++;
++   }
++  }
++  dev_info(dev, "scan done, %d responding addresses\n", found);
++  ret = -ENODEV;
++  goto power_down;
++ }
++ ret = i2c_transfer(client->adapter, messages, ARRAY_SIZE(messages));
++ if (ret != ARRAY_SIZE(messages)) {
++  ret = ret < 0 ? ret : -EIO;
++  dev_err(dev, "sensor ID read failed: %d\n", ret);
++ } else {
++  id = (value[0] << 8) | value[1];
++  dev_info(dev, "%s ID 0x%04x (expected 0x%04x), clock %lu Hz\n",
++           rear ? "rear S5K3M2" : "front S5K5E2", id, expected, clk_get_rate(mclk));
++  ret = id == expected ? 0 : -ENODEV;
++ }
++
++power_down:
++ if (clk_on) clk_disable_unprepare(mclk);
++ if (rear) usleep_range(1000, 1500); else msleep(10);
++ gpiod_set_value_cansleep(reset, 1);
++ if (rear) usleep_range(1000, 1500);
++ gpiod_set_value_cansleep(digital, 0);
++ usleep_range(1000, 1500);
++ if (analog)
++  gpiod_set_value_cansleep(analog, 0);
++ if (rear)
++  usleep_range(1000, 1500);
++ if (io_on) regulator_disable(io);
++ usleep_range(1000, 1500);
++ if (af_on) regulator_disable(af);
++ return ret;
++}
++
++static const struct of_device_id osprey_camera_id_of_match[] = {
++ { .compatible = "motorola,osprey-camera-id" },
++ { }
++};
++MODULE_DEVICE_TABLE(of, osprey_camera_id_of_match);
++static struct i2c_driver osprey_camera_id_driver = {
++ .driver = { .name = "osprey-camera-id", .of_match_table = osprey_camera_id_of_match },
++ .probe = osprey_camera_id_probe,
++};
++module_i2c_driver(osprey_camera_id_driver);
++MODULE_DESCRIPTION("Motorola Osprey camera sensor read-only ID probe");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/media/i2c/s5k3m2-stock-mode.inc b/drivers/media/i2c/s5k3m2-stock-mode.inc
+new file mode 100644
+index 000000000..5f8678558
+--- /dev/null
++++ b/drivers/media/i2c/s5k3m2-stock-mode.inc
+@@ -0,0 +1,50 @@
++
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x14f0 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6028), 0x4000 },
++	{ CCI_REG16(0x0344), 0x001c },
++	{ CCI_REG16(0x0346), 0x0004 },
++	{ CCI_REG16(0x0348), 0x1063 },
++	{ CCI_REG16(0x034a), 0x0c3b },
++	{ CCI_REG16(0x034c), 0x1040 },
++	{ CCI_REG16(0x034e), 0x0c30 },
++	{ CCI_REG16(0x0900), 0x0111 },
++	{ CCI_REG16(0x0380), 0x0001 },
++	{ CCI_REG16(0x0382), 0x0001 },
++	{ CCI_REG16(0x0384), 0x0001 },
++	{ CCI_REG16(0x0386), 0x0001 },
++	{ CCI_REG16(0x0400), 0x0002 },
++	{ CCI_REG16(0x0404), 0x0010 },
++	{ CCI_REG16(0x0114), 0x0300 },
++	{ CCI_REG16(0x0110), 0x0002 },
++	{ CCI_REG16(0x112c), 0x0000 },
++	{ CCI_REG16(0x112e), 0x0000 },
++	{ CCI_REG16(0x0136), 0x17e1 },
++	{ CCI_REG16(0x0304), 0x0006 },
++	{ CCI_REG16(0x0306), 0x006f },
++	{ CCI_REG16(0x0302), 0x0001 },
++	{ CCI_REG16(0x0300), 0x0004 },
++	{ CCI_REG16(0x030c), 0x0003 },
++	{ CCI_REG16(0x030e), 0x0044 },
++	{ CCI_REG16(0x030a), 0x0001 },
++	{ CCI_REG16(0x0308), 0x0008 },
++	{ CCI_REG16(0x0342), 0x11f0 },
++	{ CCI_REG16(0x0340), 0x0c86 },
++	{ CCI_REG16(0x0202), 0x0200 },
++	{ CCI_REG16(0x0200), 0x0400 },
++	{ CCI_REG16(0x0b04), 0x0101 },
++	{ CCI_REG16(0x0b08), 0x0000 },
++	{ CCI_REG16(0x602a), 0x3058 },
++	{ CCI_REG16(0x6f12), 0x0800 },
++	{ CCI_REG16(0x0b00), 0x0007 },
++	{ CCI_REG16(0x3b3c), 0x0107 },
++	{ CCI_REG16(0x3b34), 0x3030 },
++	{ CCI_REG16(0x3b36), 0x3030 },
++	{ CCI_REG16(0x3b38), 0x3030 },
++	{ CCI_REG16(0x3b3a), 0x3030 },
++	{ CCI_REG16(0x306a), 0x0068 },
++	{ CCI_REG16(0x602a), 0x0216 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x70dc), 0x0000 },
+diff --git a/drivers/media/i2c/s5k3m2-stock.h b/drivers/media/i2c/s5k3m2-stock.h
+new file mode 100644
+index 000000000..e04e0c4b0
+--- /dev/null
++++ b/drivers/media/i2c/s5k3m2-stock.h
+@@ -0,0 +1,1449 @@
++/* Stock register tables extracted from libmmcamera_s5k3m2.so. */
++static const struct cci_reg_sequence s5k3m2_stock_init[] = {
++	{ CCI_REG16(0x6028), 0x4000 },
++	{ CCI_REG16(0x6214), 0x7971 },
++	{ CCI_REG16(0x6218), 0x0100 },
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x448c },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0448 },
++	{ CCI_REG16(0x6f12), 0x0349 },
++	{ CCI_REG16(0x6f12), 0x0160 },
++	{ CCI_REG16(0x6f12), 0xc26a },
++	{ CCI_REG16(0x6f12), 0x511a },
++	{ CCI_REG16(0x6f12), 0x8180 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xbdbb },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x4dc6 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x1fa0 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x40ba },
++	{ CCI_REG16(0x6f12), 0x7047 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0xc0ba },
++	{ CCI_REG16(0x6f12), 0x7047 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0xfc48 },
++	{ CCI_REG16(0x6f12), 0x4ff4 },
++	{ CCI_REG16(0x6f12), 0xf851 },
++	{ CCI_REG16(0x6f12), 0x0180 },
++	{ CCI_REG16(0x6f12), 0x41f6 },
++	{ CCI_REG16(0x6f12), 0x2c71 },
++	{ CCI_REG16(0x6f12), 0x4180 },
++	{ CCI_REG16(0x6f12), 0x41f6 },
++	{ CCI_REG16(0x6f12), 0x5271 },
++	{ CCI_REG16(0x6f12), 0x8180 },
++	{ CCI_REG16(0x6f12), 0x41f6 },
++	{ CCI_REG16(0x6f12), 0x7671 },
++	{ CCI_REG16(0x6f12), 0xc180 },
++	{ CCI_REG16(0x6f12), 0x41f6 },
++	{ CCI_REG16(0x6f12), 0x9671 },
++	{ CCI_REG16(0x6f12), 0x0181 },
++	{ CCI_REG16(0x6f12), 0x41f6 },
++	{ CCI_REG16(0x6f12), 0xb371 },
++	{ CCI_REG16(0x6f12), 0x4181 },
++	{ CCI_REG16(0x6f12), 0x41f6 },
++	{ CCI_REG16(0x6f12), 0xcf71 },
++	{ CCI_REG16(0x6f12), 0x8181 },
++	{ CCI_REG16(0x6f12), 0x41f6 },
++	{ CCI_REG16(0x6f12), 0xe871 },
++	{ CCI_REG16(0x6f12), 0xc181 },
++	{ CCI_REG16(0x6f12), 0x4ff4 },
++	{ CCI_REG16(0x6f12), 0x0051 },
++	{ CCI_REG16(0x6f12), 0x0182 },
++	{ CCI_REG16(0x6f12), 0x7047 },
++	{ CCI_REG16(0x6f12), 0x30b5 },
++	{ CCI_REG16(0x6f12), 0x0028 },
++	{ CCI_REG16(0x6f12), 0x1dd0 },
++	{ CCI_REG16(0x6f12), 0xb0fa },
++	{ CCI_REG16(0x6f12), 0x80f1 },
++	{ CCI_REG16(0x6f12), 0xc1f1 },
++	{ CCI_REG16(0x6f12), 0x1f01 },
++	{ CCI_REG16(0x6f12), 0xc1f1 },
++	{ CCI_REG16(0x6f12), 0x1f02 },
++	{ CCI_REG16(0x6f12), 0x9040 },
++	{ CCI_REG16(0x6f12), 0xc0f3 },
++	{ CCI_REG16(0x6f12), 0x5523 },
++	{ CCI_REG16(0x6f12), 0xda0c },
++	{ CCI_REG16(0x6f12), 0xd204 },
++	{ CCI_REG16(0x6f12), 0xd00c },
++	{ CCI_REG16(0x6f12), 0x9a1a },
++	{ CCI_REG16(0x6f12), 0xe64b },
++	{ CCI_REG16(0x6f12), 0xc2f5 },
++	{ CCI_REG16(0x6f12), 0x0025 },
++	{ CCI_REG16(0x6f12), 0x33f8 },
++	{ CCI_REG16(0x6f12), 0x1040 },
++	{ CCI_REG16(0x6f12), 0x03eb },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0x6c43 },
++	{ CCI_REG16(0x6f12), 0x4088 },
++	{ CCI_REG16(0x6f12), 0x00fb },
++	{ CCI_REG16(0x6f12), 0x0240 },
++	{ CCI_REG16(0x6f12), 0xc00c },
++	{ CCI_REG16(0x6f12), 0x00eb },
++	{ CCI_REG16(0x6f12), 0x0120 },
++	{ CCI_REG16(0x6f12), 0xa0f5 },
++	{ CCI_REG16(0x6f12), 0xf850 },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0x30bd },
++	{ CCI_REG16(0x6f12), 0x0246 },
++	{ CCI_REG16(0x6f12), 0xb0fa },
++	{ CCI_REG16(0x6f12), 0x80f0 },
++	{ CCI_REG16(0x6f12), 0xc0f1 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0xc0f1 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x0828 },
++	{ CCI_REG16(0x6f12), 0x00d3 },
++	{ CCI_REG16(0x6f12), 0x0820 },
++	{ CCI_REG16(0x6f12), 0x8240 },
++	{ CCI_REG16(0x6f12), 0xc0f1 },
++	{ CCI_REG16(0x6f12), 0x0800 },
++	{ CCI_REG16(0x6f12), 0xc140 },
++	{ CCI_REG16(0x6f12), 0xb2fb },
++	{ CCI_REG16(0x6f12), 0xf1f0 },
++	{ CCI_REG16(0x6f12), 0x01fb },
++	{ CCI_REG16(0x6f12), 0x1022 },
++	{ CCI_REG16(0x6f12), 0xb1eb },
++	{ CCI_REG16(0x6f12), 0x420f },
++	{ CCI_REG16(0x6f12), 0x00d2 },
++	{ CCI_REG16(0x6f12), 0x401c },
++	{ CCI_REG16(0x6f12), 0x7047 },
++	{ CCI_REG16(0x6f12), 0xd248 },
++	{ CCI_REG16(0x6f12), 0x018a },
++	{ CCI_REG16(0x6f12), 0xd0f8 },
++	{ CCI_REG16(0x6f12), 0x9820 },
++	{ CCI_REG16(0x6f12), 0x0901 },
++	{ CCI_REG16(0x6f12), 0x5143 },
++	{ CCI_REG16(0x6f12), 0x0068 },
++	{ CCI_REG16(0x6f12), 0x0a0c },
++	{ CCI_REG16(0x6f12), 0xb2fa },
++	{ CCI_REG16(0x6f12), 0x82f1 },
++	{ CCI_REG16(0x6f12), 0xb0fa },
++	{ CCI_REG16(0x6f12), 0x80f3 },
++	{ CCI_REG16(0x6f12), 0xc1f1 },
++	{ CCI_REG16(0x6f12), 0x2001 },
++	{ CCI_REG16(0x6f12), 0xc3f1 },
++	{ CCI_REG16(0x6f12), 0x2003 },
++	{ CCI_REG16(0x6f12), 0x1944 },
++	{ CCI_REG16(0x6f12), 0x2039 },
++	{ CCI_REG16(0x6f12), 0x0029 },
++	{ CCI_REG16(0x6f12), 0x00dc },
++	{ CCI_REG16(0x6f12), 0x0021 },
++	{ CCI_REG16(0x6f12), 0xc840 },
++	{ CCI_REG16(0x6f12), 0x5043 },
++	{ CCI_REG16(0x6f12), 0xc1f1 },
++	{ CCI_REG16(0x6f12), 0x0801 },
++	{ CCI_REG16(0x6f12), 0xc840 },
++	{ CCI_REG16(0x6f12), 0xc649 },
++	{ CCI_REG16(0x6f12), 0x096b },
++	{ CCI_REG16(0x6f12), 0xcbe7 },
++	{ CCI_REG16(0x6f12), 0x00b5 },
++	{ CCI_REG16(0x6f12), 0xfff7 },
++	{ CCI_REG16(0x6f12), 0xe0ff },
++	{ CCI_REG16(0x6f12), 0xc449 },
++	{ CCI_REG16(0x6f12), 0x4860 },
++	{ CCI_REG16(0x6f12), 0x4ff0 },
++	{ CCI_REG16(0x6f12), 0x7a71 },
++	{ CCI_REG16(0x6f12), 0xb1fb },
++	{ CCI_REG16(0x6f12), 0xf0f0 },
++	{ CCI_REG16(0x6f12), 0xfff7 },
++	{ CCI_REG16(0x6f12), 0x9fff },
++	{ CCI_REG16(0x6f12), 0xc14a },
++	{ CCI_REG16(0x6f12), 0xa0f5 },
++	{ CCI_REG16(0x6f12), 0x0060 },
++	{ CCI_REG16(0x6f12), 0x1188 },
++	{ CCI_REG16(0x6f12), 0x01fb },
++	{ CCI_REG16(0x6f12), 0x00f1 },
++	{ CCI_REG16(0x6f12), 0x5088 },
++	{ CCI_REG16(0x6f12), 0x4fea },
++	{ CCI_REG16(0x6f12), 0xe172 },
++	{ CCI_REG16(0x6f12), 0x01eb },
++	{ CCI_REG16(0x6f12), 0x1261 },
++	{ CCI_REG16(0x6f12), 0x10eb },
++	{ CCI_REG16(0x6f12), 0x2120 },
++	{ CCI_REG16(0x6f12), 0x00d5 },
++	{ CCI_REG16(0x6f12), 0x0020 },
++	{ CCI_REG16(0x6f12), 0x00bd },
++	{ CCI_REG16(0x6f12), 0x2de9 },
++	{ CCI_REG16(0x6f12), 0xf843 },
++	{ CCI_REG16(0x6f12), 0xb548 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0x078c },
++	{ CCI_REG16(0x6f12), 0xb348 },
++	{ CCI_REG16(0x6f12), 0x1438 },
++	{ CCI_REG16(0x6f12), 0x0068 },
++	{ CCI_REG16(0x6f12), 0x85b2 },
++	{ CCI_REG16(0x6f12), 0x040c },
++	{ CCI_REG16(0x6f12), 0x2946 },
++	{ CCI_REG16(0x6f12), 0x2046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x60fb },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x63fb },
++	{ CCI_REG16(0x6f12), 0x0122 },
++	{ CCI_REG16(0x6f12), 0x2946 },
++	{ CCI_REG16(0x6f12), 0x2046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x59fb },
++	{ CCI_REG16(0x6f12), 0xfff7 },
++	{ CCI_REG16(0x6f12), 0xceff },
++	{ CCI_REG16(0x6f12), 0xad4c },
++	{ CCI_REG16(0x6f12), 0xae49 },
++	{ CCI_REG16(0x6f12), 0x2060 },
++	{ CCI_REG16(0x6f12), 0x91f8 },
++	{ CCI_REG16(0x6f12), 0x2010 },
++	{ CCI_REG16(0x6f12), 0x0029 },
++	{ CCI_REG16(0x6f12), 0x7cd0 },
++	{ CCI_REG16(0x6f12), 0x04f1 },
++	{ CCI_REG16(0x6f12), 0x0c01 },
++	{ CCI_REG16(0x6f12), 0x0246 },
++	{ CCI_REG16(0x6f12), 0x0091 },
++	{ CCI_REG16(0x6f12), 0x0f23 },
++	{ CCI_REG16(0x6f12), 0x0421 },
++	{ CCI_REG16(0x6f12), 0xa4f5 },
++	{ CCI_REG16(0x6f12), 0x0570 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x50fb },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0x2081 },
++	{ CCI_REG16(0x6f12), 0x00eb },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0xa4f5 },
++	{ CCI_REG16(0x6f12), 0x0575 },
++	{ CCI_REG16(0x6f12), 0x05eb },
++	{ CCI_REG16(0x6f12), 0x8002 },
++	{ CCI_REG16(0x6f12), 0xa4f5 },
++	{ CCI_REG16(0x6f12), 0x0371 },
++	{ CCI_REG16(0x6f12), 0x1432 },
++	{ CCI_REG16(0x6f12), 0x0623 },
++	{ CCI_REG16(0x6f12), 0x8846 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x45fb },
++	{ CCI_REG16(0x6f12), 0x86b2 },
++	{ CCI_REG16(0x6f12), 0x2089 },
++	{ CCI_REG16(0x6f12), 0x0623 },
++	{ CCI_REG16(0x6f12), 0x00eb },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0x05eb },
++	{ CCI_REG16(0x6f12), 0x8002 },
++	{ CCI_REG16(0x6f12), 0x2032 },
++	{ CCI_REG16(0x6f12), 0x4146 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x39fb },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0xe168 },
++	{ CCI_REG16(0x6f12), 0x801b },
++	{ CCI_REG16(0x6f12), 0x4843 },
++	{ CCI_REG16(0x6f12), 0x00f5 },
++	{ CCI_REG16(0x6f12), 0x8040 },
++	{ CCI_REG16(0x6f12), 0x06eb },
++	{ CCI_REG16(0x6f12), 0xd030 },
++	{ CCI_REG16(0x6f12), 0x2082 },
++	{ CCI_REG16(0x6f12), 0x2089 },
++	{ CCI_REG16(0x6f12), 0x0623 },
++	{ CCI_REG16(0x6f12), 0x00eb },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0x05eb },
++	{ CCI_REG16(0x6f12), 0x8002 },
++	{ CCI_REG16(0x6f12), 0x4432 },
++	{ CCI_REG16(0x6f12), 0x4146 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x25fb },
++	{ CCI_REG16(0x6f12), 0x86b2 },
++	{ CCI_REG16(0x6f12), 0x2089 },
++	{ CCI_REG16(0x6f12), 0x0623 },
++	{ CCI_REG16(0x6f12), 0x00eb },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0x05eb },
++	{ CCI_REG16(0x6f12), 0x8002 },
++	{ CCI_REG16(0x6f12), 0x5032 },
++	{ CCI_REG16(0x6f12), 0x4146 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x19fb },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0xe168 },
++	{ CCI_REG16(0x6f12), 0x801b },
++	{ CCI_REG16(0x6f12), 0x4843 },
++	{ CCI_REG16(0x6f12), 0x00f5 },
++	{ CCI_REG16(0x6f12), 0x8040 },
++	{ CCI_REG16(0x6f12), 0x06eb },
++	{ CCI_REG16(0x6f12), 0xd030 },
++	{ CCI_REG16(0x6f12), 0x6082 },
++	{ CCI_REG16(0x6f12), 0x2089 },
++	{ CCI_REG16(0x6f12), 0x0623 },
++	{ CCI_REG16(0x6f12), 0x00eb },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0x05eb },
++	{ CCI_REG16(0x6f12), 0x8002 },
++	{ CCI_REG16(0x6f12), 0x7432 },
++	{ CCI_REG16(0x6f12), 0x4146 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x05fb },
++	{ CCI_REG16(0x6f12), 0x86b2 },
++	{ CCI_REG16(0x6f12), 0x2089 },
++	{ CCI_REG16(0x6f12), 0x0623 },
++	{ CCI_REG16(0x6f12), 0x00eb },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0x05eb },
++	{ CCI_REG16(0x6f12), 0x8002 },
++	{ CCI_REG16(0x6f12), 0x8032 },
++	{ CCI_REG16(0x6f12), 0x4146 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xf9fa },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0xe168 },
++	{ CCI_REG16(0x6f12), 0x801b },
++	{ CCI_REG16(0x6f12), 0x4843 },
++	{ CCI_REG16(0x6f12), 0x00f5 },
++	{ CCI_REG16(0x6f12), 0x8040 },
++	{ CCI_REG16(0x6f12), 0x06eb },
++	{ CCI_REG16(0x6f12), 0xd030 },
++	{ CCI_REG16(0x6f12), 0xa082 },
++	{ CCI_REG16(0x6f12), 0x2089 },
++	{ CCI_REG16(0x6f12), 0x0623 },
++	{ CCI_REG16(0x6f12), 0x00eb },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0x05eb },
++	{ CCI_REG16(0x6f12), 0x8002 },
++	{ CCI_REG16(0x6f12), 0xa432 },
++	{ CCI_REG16(0x6f12), 0x4146 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xe5fa },
++	{ CCI_REG16(0x6f12), 0x86b2 },
++	{ CCI_REG16(0x6f12), 0x2089 },
++	{ CCI_REG16(0x6f12), 0x00e0 },
++	{ CCI_REG16(0x6f12), 0x23e0 },
++	{ CCI_REG16(0x6f12), 0x00eb },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0x05eb },
++	{ CCI_REG16(0x6f12), 0x8002 },
++	{ CCI_REG16(0x6f12), 0xb032 },
++	{ CCI_REG16(0x6f12), 0x0623 },
++	{ CCI_REG16(0x6f12), 0x4146 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xd7fa },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0xe168 },
++	{ CCI_REG16(0x6f12), 0x801b },
++	{ CCI_REG16(0x6f12), 0x4843 },
++	{ CCI_REG16(0x6f12), 0x00f5 },
++	{ CCI_REG16(0x6f12), 0x8040 },
++	{ CCI_REG16(0x6f12), 0x06eb },
++	{ CCI_REG16(0x6f12), 0xd030 },
++	{ CCI_REG16(0x6f12), 0xe082 },
++	{ CCI_REG16(0x6f12), 0x618a },
++	{ CCI_REG16(0x6f12), 0xcab2 },
++	{ CCI_REG16(0x6f12), 0x218a },
++	{ CCI_REG16(0x6f12), 0x62f3 },
++	{ CCI_REG16(0x6f12), 0x1f21 },
++	{ CCI_REG16(0x6f12), 0x614a },
++	{ CCI_REG16(0x6f12), 0x1180 },
++	{ CCI_REG16(0x6f12), 0x604a },
++	{ CCI_REG16(0x6f12), 0xa18a },
++	{ CCI_REG16(0x6f12), 0x1632 },
++	{ CCI_REG16(0x6f12), 0xc1f3 },
++	{ CCI_REG16(0x6f12), 0x0801 },
++	{ CCI_REG16(0x6f12), 0x1180 },
++	{ CCI_REG16(0x6f12), 0x911c },
++	{ CCI_REG16(0x6f12), 0xc0f3 },
++	{ CCI_REG16(0x6f12), 0x0800 },
++	{ CCI_REG16(0x6f12), 0x0880 },
++	{ CCI_REG16(0x6f12), 0xbde8 },
++	{ CCI_REG16(0x6f12), 0xf883 },
++	{ CCI_REG16(0x6f12), 0x2de9 },
++	{ CCI_REG16(0x6f12), 0xf843 },
++	{ CCI_REG16(0x6f12), 0x5448 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0x078c },
++	{ CCI_REG16(0x6f12), 0x5248 },
++	{ CCI_REG16(0x6f12), 0x1438 },
++	{ CCI_REG16(0x6f12), 0x4068 },
++	{ CCI_REG16(0x6f12), 0x85b2 },
++	{ CCI_REG16(0x6f12), 0x040c },
++	{ CCI_REG16(0x6f12), 0x2946 },
++	{ CCI_REG16(0x6f12), 0x2046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x9efa },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xb0fa },
++	{ CCI_REG16(0x6f12), 0x0122 },
++	{ CCI_REG16(0x6f12), 0x2946 },
++	{ CCI_REG16(0x6f12), 0x2046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x97fa },
++	{ CCI_REG16(0x6f12), 0x4d48 },
++	{ CCI_REG16(0x6f12), 0x4c4c },
++	{ CCI_REG16(0x6f12), 0x0c30 },
++	{ CCI_REG16(0x6f12), 0x0090 },
++	{ CCI_REG16(0x6f12), 0x0f23 },
++	{ CCI_REG16(0x6f12), 0x0421 },
++	{ CCI_REG16(0x6f12), 0xa0f5 },
++	{ CCI_REG16(0x6f12), 0x0870 },
++	{ CCI_REG16(0x6f12), 0x2268 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x96fa },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0x2081 },
++	{ CCI_REG16(0x6f12), 0x00eb },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0xa4f5 },
++	{ CCI_REG16(0x6f12), 0x0576 },
++	{ CCI_REG16(0x6f12), 0x06eb },
++	{ CCI_REG16(0x6f12), 0x8002 },
++	{ CCI_REG16(0x6f12), 0xa4f5 },
++	{ CCI_REG16(0x6f12), 0x0371 },
++	{ CCI_REG16(0x6f12), 0x02f5 },
++	{ CCI_REG16(0x6f12), 0xda72 },
++	{ CCI_REG16(0x6f12), 0x0623 },
++	{ CCI_REG16(0x6f12), 0x8846 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x8afa },
++	{ CCI_REG16(0x6f12), 0x85b2 },
++	{ CCI_REG16(0x6f12), 0x2089 },
++	{ CCI_REG16(0x6f12), 0x0623 },
++	{ CCI_REG16(0x6f12), 0x00eb },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0x06eb },
++	{ CCI_REG16(0x6f12), 0x8002 },
++	{ CCI_REG16(0x6f12), 0x02f5 },
++	{ CCI_REG16(0x6f12), 0xe072 },
++	{ CCI_REG16(0x6f12), 0x4146 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x7dfa },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0xe168 },
++	{ CCI_REG16(0x6f12), 0x401b },
++	{ CCI_REG16(0x6f12), 0x4843 },
++	{ CCI_REG16(0x6f12), 0x00f5 },
++	{ CCI_REG16(0x6f12), 0x8040 },
++	{ CCI_REG16(0x6f12), 0x05eb },
++	{ CCI_REG16(0x6f12), 0xd030 },
++	{ CCI_REG16(0x6f12), 0x6086 },
++	{ CCI_REG16(0x6f12), 0x2089 },
++	{ CCI_REG16(0x6f12), 0x0623 },
++	{ CCI_REG16(0x6f12), 0x00eb },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0x06eb },
++	{ CCI_REG16(0x6f12), 0x8002 },
++	{ CCI_REG16(0x6f12), 0x02f5 },
++	{ CCI_REG16(0x6f12), 0xf272 },
++	{ CCI_REG16(0x6f12), 0x4146 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x68fa },
++	{ CCI_REG16(0x6f12), 0x85b2 },
++	{ CCI_REG16(0x6f12), 0x2089 },
++	{ CCI_REG16(0x6f12), 0x0623 },
++	{ CCI_REG16(0x6f12), 0x00eb },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0x06eb },
++	{ CCI_REG16(0x6f12), 0x8002 },
++	{ CCI_REG16(0x6f12), 0x02f5 },
++	{ CCI_REG16(0x6f12), 0xf872 },
++	{ CCI_REG16(0x6f12), 0x4146 },
++	{ CCI_REG16(0x6f12), 0x3846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x5bfa },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0xe168 },
++	{ CCI_REG16(0x6f12), 0x401b },
++	{ CCI_REG16(0x6f12), 0x4843 },
++	{ CCI_REG16(0x6f12), 0x00f5 },
++	{ CCI_REG16(0x6f12), 0x8040 },
++	{ CCI_REG16(0x6f12), 0x05eb },
++	{ CCI_REG16(0x6f12), 0xd030 },
++	{ CCI_REG16(0x6f12), 0xa086 },
++	{ CCI_REG16(0x6f12), 0x618e },
++	{ CCI_REG16(0x6f12), 0x264a },
++	{ CCI_REG16(0x6f12), 0xc1f3 },
++	{ CCI_REG16(0x6f12), 0x0e01 },
++	{ CCI_REG16(0x6f12), 0x1180 },
++	{ CCI_REG16(0x6f12), 0x911c },
++	{ CCI_REG16(0x6f12), 0x0880 },
++	{ CCI_REG16(0x6f12), 0x8ce7 },
++	{ CCI_REG16(0x6f12), 0x2de9 },
++	{ CCI_REG16(0x6f12), 0xf041 },
++	{ CCI_REG16(0x6f12), 0x0446 },
++	{ CCI_REG16(0x6f12), 0x1a48 },
++	{ CCI_REG16(0x6f12), 0x0e46 },
++	{ CCI_REG16(0x6f12), 0x1438 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0x8068 },
++	{ CCI_REG16(0x6f12), 0x87b2 },
++	{ CCI_REG16(0x6f12), 0x050c },
++	{ CCI_REG16(0x6f12), 0x3946 },
++	{ CCI_REG16(0x6f12), 0x2846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x2dfa },
++	{ CCI_REG16(0x6f12), 0x3146 },
++	{ CCI_REG16(0x6f12), 0x2046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x42fa },
++	{ CCI_REG16(0x6f12), 0x0122 },
++	{ CCI_REG16(0x6f12), 0x3946 },
++	{ CCI_REG16(0x6f12), 0x2846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x24fa },
++	{ CCI_REG16(0x6f12), 0x1848 },
++	{ CCI_REG16(0x6f12), 0x4ff4 },
++	{ CCI_REG16(0x6f12), 0x8075 },
++	{ CCI_REG16(0x6f12), 0x2a46 },
++	{ CCI_REG16(0x6f12), 0xd0f8 },
++	{ CCI_REG16(0x6f12), 0x2811 },
++	{ CCI_REG16(0x6f12), 0xd0f8 },
++	{ CCI_REG16(0x6f12), 0x1801 },
++	{ CCI_REG16(0x6f12), 0x0902 },
++	{ CCI_REG16(0x6f12), 0xb1fb },
++	{ CCI_REG16(0x6f12), 0xf0f0 },
++	{ CCI_REG16(0x6f12), 0x218c },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0x4143 },
++	{ CCI_REG16(0x6f12), 0xc1f3 },
++	{ CCI_REG16(0x6f12), 0x0f20 },
++	{ CCI_REG16(0x6f12), 0x2084 },
++	{ CCI_REG16(0x6f12), 0x2901 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x2efa },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0x2084 },
++	{ CCI_REG16(0x6f12), 0x2902 },
++	{ CCI_REG16(0x6f12), 0xb1fb },
++	{ CCI_REG16(0x6f12), 0xf0f0 },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0x6084 },
++	{ CCI_REG16(0x6f12), 0x2022 },
++	{ CCI_REG16(0x6f12), 0x2946 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x23fa },
++	{ CCI_REG16(0x6f12), 0x6084 },
++	{ CCI_REG16(0x6f12), 0xbde8 },
++	{ CCI_REG16(0x6f12), 0xf081 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x4db4 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x34d0 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x1fe0 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x7b14 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x79d4 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0xd504 },
++	{ CCI_REG16(0x6f12), 0x4000 },
++	{ CCI_REG16(0x6f12), 0xd616 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x1e20 },
++	{ CCI_REG16(0x6f12), 0x2de9 },
++	{ CCI_REG16(0x6f12), 0xf041 },
++	{ CCI_REG16(0x6f12), 0x0546 },
++	{ CCI_REG16(0x6f12), 0x00f1 },
++	{ CCI_REG16(0x6f12), 0x5404 },
++	{ CCI_REG16(0x6f12), 0xe648 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0xc168 },
++	{ CCI_REG16(0x6f12), 0x0e0c },
++	{ CCI_REG16(0x6f12), 0x8fb2 },
++	{ CCI_REG16(0x6f12), 0x3946 },
++	{ CCI_REG16(0x6f12), 0x3046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xe2f9 },
++	{ CCI_REG16(0x6f12), 0x2846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x02fa },
++	{ CCI_REG16(0x6f12), 0x0122 },
++	{ CCI_REG16(0x6f12), 0x3946 },
++	{ CCI_REG16(0x6f12), 0x3046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xdaf9 },
++	{ CCI_REG16(0x6f12), 0xde48 },
++	{ CCI_REG16(0x6f12), 0xb0f8 },
++	{ CCI_REG16(0x6f12), 0x5e01 },
++	{ CCI_REG16(0x6f12), 0x0028 },
++	{ CCI_REG16(0x6f12), 0xd0d1 },
++	{ CCI_REG16(0x6f12), 0x6069 },
++	{ CCI_REG16(0x6f12), 0x6062 },
++	{ CCI_REG16(0x6f12), 0xa069 },
++	{ CCI_REG16(0x6f12), 0xa062 },
++	{ CCI_REG16(0x6f12), 0xe069 },
++	{ CCI_REG16(0x6f12), 0xe062 },
++	{ CCI_REG16(0x6f12), 0x206a },
++	{ CCI_REG16(0x6f12), 0x2063 },
++	{ CCI_REG16(0x6f12), 0xc7e7 },
++	{ CCI_REG16(0x6f12), 0x2de9 },
++	{ CCI_REG16(0x6f12), 0xff5f },
++	{ CCI_REG16(0x6f12), 0xd74f },
++	{ CCI_REG16(0x6f12), 0x9146 },
++	{ CCI_REG16(0x6f12), 0x0546 },
++	{ CCI_REG16(0x6f12), 0x8b46 },
++	{ CCI_REG16(0x6f12), 0xa7f1 },
++	{ CCI_REG16(0x6f12), 0xaa02 },
++	{ CCI_REG16(0x6f12), 0x0523 },
++	{ CCI_REG16(0x6f12), 0xa2f1 },
++	{ CCI_REG16(0x6f12), 0x0a01 },
++	{ CCI_REG16(0x6f12), 0x3868 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xcdf9 },
++	{ CCI_REG16(0x6f12), 0x84b2 },
++	{ CCI_REG16(0x6f12), 0xd248 },
++	{ CCI_REG16(0x6f12), 0xa7f1 },
++	{ CCI_REG16(0x6f12), 0x9602 },
++	{ CCI_REG16(0x6f12), 0x0523 },
++	{ CCI_REG16(0x6f12), 0xb0f8 },
++	{ CCI_REG16(0x6f12), 0x7a00 },
++	{ CCI_REG16(0x6f12), 0xa2f1 },
++	{ CCI_REG16(0x6f12), 0x0a01 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xc2f9 },
++	{ CCI_REG16(0x6f12), 0x81b2 },
++	{ CCI_REG16(0x6f12), 0x2046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xd7f9 },
++	{ CCI_REG16(0x6f12), 0x86b2 },
++	{ CCI_REG16(0x6f12), 0x3e86 },
++	{ CCI_REG16(0x6f12), 0xcb4c },
++	{ CCI_REG16(0x6f12), 0x2a7c },
++	{ CCI_REG16(0x6f12), 0xb4f8 },
++	{ CCI_REG16(0x6f12), 0x4410 },
++	{ CCI_REG16(0x6f12), 0x206c },
++	{ CCI_REG16(0x6f12), 0x521d },
++	{ CCI_REG16(0x6f12), 0xa0fb },
++	{ CCI_REG16(0x6f12), 0x0110 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xd0f9 },
++	{ CCI_REG16(0x6f12), 0xa1fb },
++	{ CCI_REG16(0x6f12), 0x0602 },
++	{ CCI_REG16(0x6f12), 0x000a },
++	{ CCI_REG16(0x6f12), 0x40ea },
++	{ CCI_REG16(0x6f12), 0x0260 },
++	{ CCI_REG16(0x6f12), 0xa4f1 },
++	{ CCI_REG16(0x6f12), 0x4402 },
++	{ CCI_REG16(0x6f12), 0xdff8 },
++	{ CCI_REG16(0x6f12), 0x0ca3 },
++	{ CCI_REG16(0x6f12), 0xc2f8 },
++	{ CCI_REG16(0x6f12), 0x0405 },
++	{ CCI_REG16(0x6f12), 0xbaf8 },
++	{ CCI_REG16(0x6f12), 0x2220 },
++	{ CCI_REG16(0x6f12), 0xa1fb },
++	{ CCI_REG16(0x6f12), 0x0221 },
++	{ CCI_REG16(0x6f12), 0x120a },
++	{ CCI_REG16(0x6f12), 0x42ea },
++	{ CCI_REG16(0x6f12), 0x0162 },
++	{ CCI_REG16(0x6f12), 0xa4f1 },
++	{ CCI_REG16(0x6f12), 0x4401 },
++	{ CCI_REG16(0x6f12), 0xc1f8 },
++	{ CCI_REG16(0x6f12), 0x0825 },
++	{ CCI_REG16(0x6f12), 0xa36c },
++	{ CCI_REG16(0x6f12), 0x0146 },
++	{ CCI_REG16(0x6f12), 0x1846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xa6f9 },
++	{ CCI_REG16(0x6f12), 0xe064 },
++	{ CCI_REG16(0x6f12), 0xa36a },
++	{ CCI_REG16(0x6f12), 0x2168 },
++	{ CCI_REG16(0x6f12), 0x5746 },
++	{ CCI_REG16(0x6f12), 0x07f1 },
++	{ CCI_REG16(0x6f12), 0x8a06 },
++	{ CCI_REG16(0x6f12), 0xa4f1 },
++	{ CCI_REG16(0x6f12), 0x4404 },
++	{ CCI_REG16(0x6f12), 0x07f1 },
++	{ CCI_REG16(0x6f12), 0x7807 },
++	{ CCI_REG16(0x6f12), 0x9942 },
++	{ CCI_REG16(0x6f12), 0x03d2 },
++	{ CCI_REG16(0x6f12), 0xd4f8 },
++	{ CCI_REG16(0x6f12), 0x8c20 },
++	{ CCI_REG16(0x6f12), 0x9342 },
++	{ CCI_REG16(0x6f12), 0x05d3 },
++	{ CCI_REG16(0x6f12), 0x9942 },
++	{ CCI_REG16(0x6f12), 0x19d9 },
++	{ CCI_REG16(0x6f12), 0xd4f8 },
++	{ CCI_REG16(0x6f12), 0x8c20 },
++	{ CCI_REG16(0x6f12), 0x9342 },
++	{ CCI_REG16(0x6f12), 0x15d9 },
++	{ CCI_REG16(0x6f12), 0x0021 },
++	{ CCI_REG16(0x6f12), 0x0902 },
++	{ CCI_REG16(0x6f12), 0x41ea },
++	{ CCI_REG16(0x6f12), 0x1061 },
++	{ CCI_REG16(0x6f12), 0x4fea },
++	{ CCI_REG16(0x6f12), 0x002c },
++	{ CCI_REG16(0x6f12), 0x0846 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0x6146 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x99f9 },
++	{ CCI_REG16(0x6f12), 0x88b2 },
++	{ CCI_REG16(0x6f12), 0x2085 },
++	{ CCI_REG16(0x6f12), 0x0923 },
++	{ CCI_REG16(0x6f12), 0x3246 },
++	{ CCI_REG16(0x6f12), 0x3946 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x6ff9 },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0x6085 },
++	{ CCI_REG16(0x6f12), 0xe16e },
++	{ CCI_REG16(0x6f12), 0x15e0 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0x4fea },
++	{ CCI_REG16(0x6f12), 0x022c },
++	{ CCI_REG16(0x6f12), 0x4fea },
++	{ CCI_REG16(0x6f12), 0x0028 },
++	{ CCI_REG16(0x6f12), 0x4cea },
++	{ CCI_REG16(0x6f12), 0x106c },
++	{ CCI_REG16(0x6f12), 0x0b46 },
++	{ CCI_REG16(0x6f12), 0x6046 },
++	{ CCI_REG16(0x6f12), 0x4146 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x82f9 },
++	{ CCI_REG16(0x6f12), 0x88b2 },
++	{ CCI_REG16(0x6f12), 0x2085 },
++	{ CCI_REG16(0x6f12), 0x0923 },
++	{ CCI_REG16(0x6f12), 0x3246 },
++	{ CCI_REG16(0x6f12), 0x3946 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x58f9 },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0x6085 },
++	{ CCI_REG16(0x6f12), 0x616c },
++	{ CCI_REG16(0x6f12), 0xa1fb },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x000a },
++	{ CCI_REG16(0x6f12), 0x40ea },
++	{ CCI_REG16(0x6f12), 0x0160 },
++	{ CCI_REG16(0x6f12), 0x44f8 },
++	{ CCI_REG16(0x6f12), 0x900f },
++	{ CCI_REG16(0x6f12), 0x9448 },
++	{ CCI_REG16(0x6f12), 0x4438 },
++	{ CCI_REG16(0x6f12), 0xd0f8 },
++	{ CCI_REG16(0x6f12), 0x0825 },
++	{ CCI_REG16(0x6f12), 0xd0f8 },
++	{ CCI_REG16(0x6f12), 0x0415 },
++	{ CCI_REG16(0x6f12), 0x2068 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x54f9 },
++	{ CCI_REG16(0x6f12), 0x2060 },
++	{ CCI_REG16(0x6f12), 0x2a7c },
++	{ CCI_REG16(0x6f12), 0x0023 },
++	{ CCI_REG16(0x6f12), 0x0146 },
++	{ CCI_REG16(0x6f12), 0x2489 },
++	{ CCI_REG16(0x6f12), 0x521d },
++	{ CCI_REG16(0x6f12), 0x1846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x64f9 },
++	{ CCI_REG16(0x6f12), 0x2346 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x5bf9 },
++	{ CCI_REG16(0x6f12), 0x0846 },
++	{ CCI_REG16(0x6f12), 0x4946 },
++	{ CCI_REG16(0x6f12), 0x4845 },
++	{ CCI_REG16(0x6f12), 0x00d3 },
++	{ CCI_REG16(0x6f12), 0x0846 },
++	{ CCI_REG16(0x6f12), 0x0446 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x5df9 },
++	{ CCI_REG16(0x6f12), 0x0af1 },
++	{ CCI_REG16(0x6f12), 0xae06 },
++	{ CCI_REG16(0x6f12), 0x5a46 },
++	{ CCI_REG16(0x6f12), 0x3188 },
++	{ CCI_REG16(0x6f12), 0x00fa },
++	{ CCI_REG16(0x6f12), 0x01f1 },
++	{ CCI_REG16(0x6f12), 0x05f1 },
++	{ CCI_REG16(0x6f12), 0x0800 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x58f9 },
++	{ CCI_REG16(0x6f12), 0x3088 },
++	{ CCI_REG16(0x6f12), 0x039a },
++	{ CCI_REG16(0x6f12), 0x04fa },
++	{ CCI_REG16(0x6f12), 0x00f1 },
++	{ CCI_REG16(0x6f12), 0x04b0 },
++	{ CCI_REG16(0x6f12), 0x5b46 },
++	{ CCI_REG16(0x6f12), 0x2846 },
++	{ CCI_REG16(0x6f12), 0xbde8 },
++	{ CCI_REG16(0x6f12), 0xf05f },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x52b9 },
++	{ CCI_REG16(0x6f12), 0x70b5 },
++	{ CCI_REG16(0x6f12), 0x0546 },
++	{ CCI_REG16(0x6f12), 0x7b48 },
++	{ CCI_REG16(0x6f12), 0x784a },
++	{ CCI_REG16(0x6f12), 0x0068 },
++	{ CCI_REG16(0x6f12), 0x10f8 },
++	{ CCI_REG16(0x6f12), 0xc01f },
++	{ CCI_REG16(0x6f12), 0xa2f8 },
++	{ CCI_REG16(0x6f12), 0x7a10 },
++	{ CCI_REG16(0x6f12), 0x7749 },
++	{ CCI_REG16(0x6f12), 0x4078 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0x0885 },
++	{ CCI_REG16(0x6f12), 0x7048 },
++	{ CCI_REG16(0x6f12), 0x0169 },
++	{ CCI_REG16(0x6f12), 0x0c0c },
++	{ CCI_REG16(0x6f12), 0x8eb2 },
++	{ CCI_REG16(0x6f12), 0x3146 },
++	{ CCI_REG16(0x6f12), 0x2046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xf7f8 },
++	{ CCI_REG16(0x6f12), 0x2846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x3ff9 },
++	{ CCI_REG16(0x6f12), 0x3146 },
++	{ CCI_REG16(0x6f12), 0x2046 },
++	{ CCI_REG16(0x6f12), 0xbde8 },
++	{ CCI_REG16(0x6f12), 0x7040 },
++	{ CCI_REG16(0x6f12), 0x0122 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xedb8 },
++	{ CCI_REG16(0x6f12), 0x2de9 },
++	{ CCI_REG16(0x6f12), 0xf74f },
++	{ CCI_REG16(0x6f12), 0x8146 },
++	{ CCI_REG16(0x6f12), 0x6c48 },
++	{ CCI_REG16(0x6f12), 0x8a46 },
++	{ CCI_REG16(0x6f12), 0x0027 },
++	{ CCI_REG16(0x6f12), 0x0588 },
++	{ CCI_REG16(0x6f12), 0x4688 },
++	{ CCI_REG16(0x6f12), 0x4ff4 },
++	{ CCI_REG16(0x6f12), 0x0078 },
++	{ CCI_REG16(0x6f12), 0x3c46 },
++	{ CCI_REG16(0x6f12), 0x4146 },
++	{ CCI_REG16(0x6f12), 0x4846 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x2ef9 },
++	{ CCI_REG16(0x6f12), 0x4146 },
++	{ CCI_REG16(0x6f12), 0x5046 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x2af9 },
++	{ CCI_REG16(0x6f12), 0x6148 },
++	{ CCI_REG16(0x6f12), 0x0021 },
++	{ CCI_REG16(0x6f12), 0x4438 },
++	{ CCI_REG16(0x6f12), 0x00f5 },
++	{ CCI_REG16(0x6f12), 0xa26b },
++	{ CCI_REG16(0x6f12), 0xc0f8 },
++	{ CCI_REG16(0x6f12), 0x0c15 },
++	{ CCI_REG16(0x6f12), 0x0246 },
++	{ CCI_REG16(0x6f12), 0xc0f8 },
++	{ CCI_REG16(0x6f12), 0x1015 },
++	{ CCI_REG16(0x6f12), 0x0298 },
++	{ CCI_REG16(0x6f12), 0x401e },
++	{ CCI_REG16(0x6f12), 0xc0f3 },
++	{ CCI_REG16(0x6f12), 0x4f00 },
++	{ CCI_REG16(0x6f12), 0xa2f8 },
++	{ CCI_REG16(0x6f12), 0x1405 },
++	{ CCI_REG16(0x6f12), 0x4ff4 },
++	{ CCI_REG16(0x6f12), 0xfe32 },
++	{ CCI_REG16(0x6f12), 0xb2fb },
++	{ CCI_REG16(0x6f12), 0xf0f0 },
++	{ CCI_REG16(0x6f12), 0x574a },
++	{ CCI_REG16(0x6f12), 0x401c },
++	{ CCI_REG16(0x6f12), 0x443a },
++	{ CCI_REG16(0x6f12), 0xc2f8 },
++	{ CCI_REG16(0x6f12), 0x1805 },
++	{ CCI_REG16(0x6f12), 0x1046 },
++	{ CCI_REG16(0x6f12), 0x00f2 },
++	{ CCI_REG16(0x6f12), 0x1c58 },
++	{ CCI_REG16(0x6f12), 0xc0f8 },
++	{ CCI_REG16(0x6f12), 0x1c15 },
++	{ CCI_REG16(0x6f12), 0x0120 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x0ef9 },
++	{ CCI_REG16(0x6f12), 0x7eb1 },
++	{ CCI_REG16(0x6f12), 0x0020 },
++	{ CCI_REG16(0x6f12), 0x06f1 },
++	{ CCI_REG16(0x6f12), 0x0051 },
++	{ CCI_REG16(0x6f12), 0x4a88 },
++	{ CCI_REG16(0x6f12), 0x0988 },
++	{ CCI_REG16(0x6f12), 0x361d },
++	{ CCI_REG16(0x6f12), 0x02eb },
++	{ CCI_REG16(0x6f12), 0x0141 },
++	{ CCI_REG16(0x6f12), 0x09ba },
++	{ CCI_REG16(0x6f12), 0x4af8 },
++	{ CCI_REG16(0x6f12), 0x2010 },
++	{ CCI_REG16(0x6f12), 0x401c },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0x0f44 },
++	{ CCI_REG16(0x6f12), 0x8028 },
++	{ CCI_REG16(0x6f12), 0xf0d3 },
++	{ CCI_REG16(0x6f12), 0x4848 },
++	{ CCI_REG16(0x6f12), 0x4438 },
++	{ CCI_REG16(0x6f12), 0xc0f8 },
++	{ CCI_REG16(0x6f12), 0x1075 },
++	{ CCI_REG16(0x6f12), 0x1db3 },
++	{ CCI_REG16(0x6f12), 0x0020 },
++	{ CCI_REG16(0x6f12), 0x1ae0 },
++	{ CCI_REG16(0x6f12), 0x05f1 },
++	{ CCI_REG16(0x6f12), 0x0051 },
++	{ CCI_REG16(0x6f12), 0x4a88 },
++	{ CCI_REG16(0x6f12), 0x0988 },
++	{ CCI_REG16(0x6f12), 0x401c },
++	{ CCI_REG16(0x6f12), 0x02eb },
++	{ CCI_REG16(0x6f12), 0x0141 },
++	{ CCI_REG16(0x6f12), 0x414a },
++	{ CCI_REG16(0x6f12), 0x09ba },
++	{ CCI_REG16(0x6f12), 0x443a },
++	{ CCI_REG16(0x6f12), 0x0c44 },
++	{ CCI_REG16(0x6f12), 0xd2f8 },
++	{ CCI_REG16(0x6f12), 0x1c25 },
++	{ CCI_REG16(0x6f12), 0x2d1d },
++	{ CCI_REG16(0x6f12), 0x930a },
++	{ CCI_REG16(0x6f12), 0x80b2 },
++	{ CCI_REG16(0x6f12), 0x49f8 },
++	{ CCI_REG16(0x6f12), 0x2310 },
++	{ CCI_REG16(0x6f12), 0x3c49 },
++	{ CCI_REG16(0x6f12), 0xd8f8 },
++	{ CCI_REG16(0x6f12), 0x0020 },
++	{ CCI_REG16(0x6f12), 0x4439 },
++	{ CCI_REG16(0x6f12), 0xd1f8 },
++	{ CCI_REG16(0x6f12), 0x1815 },
++	{ CCI_REG16(0x6f12), 0x0a44 },
++	{ CCI_REG16(0x6f12), 0xc8f8 },
++	{ CCI_REG16(0x6f12), 0x0020 },
++	{ CCI_REG16(0x6f12), 0x3749 },
++	{ CCI_REG16(0x6f12), 0x4439 },
++	{ CCI_REG16(0x6f12), 0xb1f8 },
++	{ CCI_REG16(0x6f12), 0x1415 },
++	{ CCI_REG16(0x6f12), 0x491c },
++	{ CCI_REG16(0x6f12), 0x8142 },
++	{ CCI_REG16(0x6f12), 0xddd8 },
++	{ CCI_REG16(0x6f12), 0x3748 },
++	{ CCI_REG16(0x6f12), 0x9838 },
++	{ CCI_REG16(0x6f12), 0x90f8 },
++	{ CCI_REG16(0x6f12), 0x9c00 },
++	{ CCI_REG16(0x6f12), 0xc8b1 },
++	{ CCI_REG16(0x6f12), 0x3148 },
++	{ CCI_REG16(0x6f12), 0x4438 },
++	{ CCI_REG16(0x6f12), 0xd0f8 },
++	{ CCI_REG16(0x6f12), 0x1005 },
++	{ CCI_REG16(0x6f12), 0xa042 },
++	{ CCI_REG16(0x6f12), 0x13d9 },
++	{ CCI_REG16(0x6f12), 0x2e49 },
++	{ CCI_REG16(0x6f12), 0x2e4a },
++	{ CCI_REG16(0x6f12), 0x4439 },
++	{ CCI_REG16(0x6f12), 0x443a },
++	{ CCI_REG16(0x6f12), 0xd1f8 },
++	{ CCI_REG16(0x6f12), 0x1c15 },
++	{ CCI_REG16(0x6f12), 0xd2f8 },
++	{ CCI_REG16(0x6f12), 0x1825 },
++	{ CCI_REG16(0x6f12), 0x891a },
++	{ CCI_REG16(0x6f12), 0xc8f8 },
++	{ CCI_REG16(0x6f12), 0x0010 },
++	{ CCI_REG16(0x6f12), 0x890a },
++	{ CCI_REG16(0x6f12), 0x001b },
++	{ CCI_REG16(0x6f12), 0x59f8 },
++	{ CCI_REG16(0x6f12), 0x2120 },
++	{ CCI_REG16(0x6f12), 0x0244 },
++	{ CCI_REG16(0x6f12), 0x49f8 },
++	{ CCI_REG16(0x6f12), 0x2120 },
++	{ CCI_REG16(0x6f12), 0xdbf8 },
++	{ CCI_REG16(0x6f12), 0x0040 },
++	{ CCI_REG16(0x6f12), 0x2448 },
++	{ CCI_REG16(0x6f12), 0x4438 },
++	{ CCI_REG16(0x6f12), 0xc0f8 },
++	{ CCI_REG16(0x6f12), 0x0c45 },
++	{ CCI_REG16(0x6f12), 0xbde8 },
++	{ CCI_REG16(0x6f12), 0xfe4f },
++	{ CCI_REG16(0x6f12), 0x0020 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xacb8 },
++	{ CCI_REG16(0x6f12), 0x1e48 },
++	{ CCI_REG16(0x6f12), 0x10b5 },
++	{ CCI_REG16(0x6f12), 0x0021 },
++	{ CCI_REG16(0x6f12), 0x0160 },
++	{ CCI_REG16(0x6f12), 0x4160 },
++	{ CCI_REG16(0x6f12), 0xfff7 },
++	{ CCI_REG16(0x6f12), 0x54fc },
++	{ CCI_REG16(0x6f12), 0x0122 },
++	{ CCI_REG16(0x6f12), 0xaff2 },
++	{ CCI_REG16(0x6f12), 0x3f61 },
++	{ CCI_REG16(0x6f12), 0x1f48 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0xa4f8 },
++	{ CCI_REG16(0x6f12), 0x154c },
++	{ CCI_REG16(0x6f12), 0x0122 },
++	{ CCI_REG16(0x6f12), 0xaff2 },
++	{ CCI_REG16(0x6f12), 0xcb41 },
++	{ CCI_REG16(0x6f12), 0x2060 },
++	{ CCI_REG16(0x6f12), 0x1c48 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x9cf8 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0xaff2 },
++	{ CCI_REG16(0x6f12), 0xf531 },
++	{ CCI_REG16(0x6f12), 0x6060 },
++	{ CCI_REG16(0x6f12), 0x1948 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x95f8 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0xaff2 },
++	{ CCI_REG16(0x6f12), 0x6f31 },
++	{ CCI_REG16(0x6f12), 0xa060 },
++	{ CCI_REG16(0x6f12), 0x1748 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x8ef8 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0xaff2 },
++	{ CCI_REG16(0x6f12), 0x3331 },
++	{ CCI_REG16(0x6f12), 0xe060 },
++	{ CCI_REG16(0x6f12), 0x1448 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x87f8 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0xaff2 },
++	{ CCI_REG16(0x6f12), 0xc311 },
++	{ CCI_REG16(0x6f12), 0x1248 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x81f8 },
++	{ CCI_REG16(0x6f12), 0x0022 },
++	{ CCI_REG16(0x6f12), 0xaff2 },
++	{ CCI_REG16(0x6f12), 0x9111 },
++	{ CCI_REG16(0x6f12), 0x2061 },
++	{ CCI_REG16(0x6f12), 0xbde8 },
++	{ CCI_REG16(0x6f12), 0x1040 },
++	{ CCI_REG16(0x6f12), 0x0f48 },
++	{ CCI_REG16(0x6f12), 0x00f0 },
++	{ CCI_REG16(0x6f12), 0x78b8 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x4da0 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x7900 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x7b14 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x43f0 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x3634 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x1b50 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x05d0 },
++	{ CCI_REG16(0x6f12), 0x2000 },
++	{ CCI_REG16(0x6f12), 0x0718 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x4563 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x496f },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0xc5f1 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x5d39 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0xc259 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x6287 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x8e97 },
++	{ CCI_REG16(0x6f12), 0x40f2 },
++	{ CCI_REG16(0x6f12), 0xcf7c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x44f2 },
++	{ CCI_REG16(0x6f12), 0x635c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x43f2 },
++	{ CCI_REG16(0x6f12), 0x196c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x40f2 },
++	{ CCI_REG16(0x6f12), 0xfd7c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x44f6 },
++	{ CCI_REG16(0x6f12), 0x6f1c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4cf2 },
++	{ CCI_REG16(0x6f12), 0xf15c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x40f2 },
++	{ CCI_REG16(0x6f12), 0x4f7c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x45f6 },
++	{ CCI_REG16(0x6f12), 0x395c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x40f2 },
++	{ CCI_REG16(0x6f12), 0x377c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4df6 },
++	{ CCI_REG16(0x6f12), 0x991c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4df6 },
++	{ CCI_REG16(0x6f12), 0x850c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4df6 },
++	{ CCI_REG16(0x6f12), 0x731c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4bf6 },
++	{ CCI_REG16(0x6f12), 0x657c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x49f6 },
++	{ CCI_REG16(0x6f12), 0xfd5c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4bf6 },
++	{ CCI_REG16(0x6f12), 0xf57c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x46f2 },
++	{ CCI_REG16(0x6f12), 0x872c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4df6 },
++	{ CCI_REG16(0x6f12), 0x9d3c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4af2 },
++	{ CCI_REG16(0x6f12), 0xb37c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x4df2 },
++	{ CCI_REG16(0x6f12), 0x474c },
++	{ CCI_REG16(0x6f12), 0xc0f2 },
++	{ CCI_REG16(0x6f12), 0x000c },
++	{ CCI_REG16(0x6f12), 0x6047 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x30d2 },
++	{ CCI_REG16(0x6f12), 0x02b5 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x03e2 },
++	{ CCI_REG16(0x602a), 0x7a5e },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x602a), 0x79d4 },
++	{ CCI_REG16(0x6f12), 0x0100 },
++	{ CCI_REG16(0x6f12), 0x0346 },
++	{ CCI_REG16(0x602a), 0x7900 },
++	{ CCI_REG16(0x6f12), 0x07d0 },
++	{ CCI_REG16(0x6f12), 0x09e0 },
++	{ CCI_REG16(0x6f12), 0x0c00 },
++	{ CCI_REG16(0x6f12), 0x0e00 },
++	{ CCI_REG16(0x6f12), 0x0100 },
++	{ CCI_REG16(0x6f12), 0x0100 },
++	{ CCI_REG16(0x6f12), 0x0300 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0500 },
++	{ CCI_REG16(0x6f12), 0x0600 },
++	{ CCI_REG16(0x6f12), 0x0008 },
++	{ CCI_REG16(0x6f12), 0x0008 },
++	{ CCI_REG16(0x6f12), 0x0008 },
++	{ CCI_REG16(0x6f12), 0x0008 },
++	{ CCI_REG16(0x6f12), 0x0008 },
++	{ CCI_REG16(0x6f12), 0x0008 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0008 },
++	{ CCI_REG16(0x6f12), 0x0008 },
++	{ CCI_REG16(0x6f12), 0x0008 },
++	{ CCI_REG16(0x6f12), 0x0008 },
++	{ CCI_REG16(0x6f12), 0x0008 },
++	{ CCI_REG16(0x6f12), 0x0008 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x00d0 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x602a), 0x7a60 },
++	{ CCI_REG16(0x6f12), 0x09c0 },
++	{ CCI_REG16(0x6f12), 0x0ae0 },
++	{ CCI_REG16(0x6f12), 0x0c00 },
++	{ CCI_REG16(0x6f12), 0x0e00 },
++	{ CCI_REG16(0x6f12), 0x0f00 },
++	{ CCI_REG16(0x6f12), 0x0200 },
++	{ CCI_REG16(0x6f12), 0x0300 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0500 },
++	{ CCI_REG16(0x6f12), 0x0600 },
++	{ CCI_REG16(0x602a), 0x7a74 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x001c },
++	{ CCI_REG16(0x6f12), 0x002c },
++	{ CCI_REG16(0x6f12), 0x00ac },
++	{ CCI_REG16(0x6f12), 0x00ff },
++	{ CCI_REG16(0x6f12), 0x0320 },
++	{ CCI_REG16(0x6f12), 0x0200 },
++	{ CCI_REG16(0x6f12), 0x0150 },
++	{ CCI_REG16(0x6f12), 0x0120 },
++	{ CCI_REG16(0x6f12), 0x0100 },
++	{ CCI_REG16(0x602a), 0x7ab4 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x01c0 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x6f12), 0x0400 },
++	{ CCI_REG16(0x602a), 0x1b50 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x602a), 0x1b54 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x602a), 0x1926 },
++	{ CCI_REG16(0x6f12), 0x0011 },
++	{ CCI_REG16(0x602a), 0x4472 },
++	{ CCI_REG16(0x6f12), 0x0102 },
++	{ CCI_REG16(0x6028), 0x4000 },
++	{ CCI_REG16(0x0b04), 0x0101 },
++	{ CCI_REG16(0x3b22), 0x1110 },
++	{ CCI_REG16(0xf42e), 0x200c },
++	{ CCI_REG16(0xf49e), 0x004c },
++	{ CCI_REG16(0xf4a6), 0x00f0 },
++	{ CCI_REG16(0x3afa), 0xfbf8 },
++	{ CCI_REG16(0xf49c), 0x0000 },
++	{ CCI_REG16(0xf496), 0x0000 },
++	{ CCI_REG16(0xf476), 0x0040 },
++	{ CCI_REG16(0x3aaa), 0x0205 },
++	{ CCI_REG16(0x3afe), 0x07df },
++	{ CCI_REG16(0xf47a), 0x001b },
++	{ CCI_REG16(0xf462), 0x0003 },
++	{ CCI_REG16(0xf460), 0x0020 },
++	{ CCI_REG16(0x3b06), 0x000e },
++	{ CCI_REG16(0x3ad0), 0x0080 },
++	{ CCI_REG16(0x3b02), 0x0020 },
++	{ CCI_REG16(0xf468), 0x0001 },
++	{ CCI_REG16(0xf494), 0x000e },
++	{ CCI_REG16(0xf40c), 0x2180 },
++	{ CCI_REG16(0x3870), 0x004c },
++	{ CCI_REG16(0x3876), 0x0011 },
++	{ CCI_REG16(0x3366), 0x0128 },
++	{ CCI_REG16(0x3852), 0x00ea },
++	{ CCI_REG16(0x623e), 0x0004 },
++	{ CCI_REG16(0x3b5c), 0x0006 },
++	{ CCI_REG16(0x3a92), 0x0807 },
++	{ CCI_REG16(0x307c), 0x0430 },
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x195e },
++	{ CCI_REG16(0x6f12), 0x999f },
++	{ CCI_REG16(0x602a), 0x19b6 },
++	{ CCI_REG16(0x6f12), 0x999f },
++	{ CCI_REG16(0x602a), 0x1a0e },
++	{ CCI_REG16(0x6f12), 0x999f },
++	{ CCI_REG16(0x602a), 0x1a66 },
++	{ CCI_REG16(0x6f12), 0x999f },
++	{ CCI_REG16(0x602a), 0x1ab4 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++};
++
++static const struct cci_reg_sequence s5k3m2_stock_4160x3120[] = {
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x14f0 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6028), 0x4000 },
++	{ CCI_REG16(0x0344), 0x001c },
++	{ CCI_REG16(0x0346), 0x0004 },
++	{ CCI_REG16(0x0348), 0x1063 },
++	{ CCI_REG16(0x034a), 0x0c3b },
++	{ CCI_REG16(0x034c), 0x1040 },
++	{ CCI_REG16(0x034e), 0x0c30 },
++	{ CCI_REG16(0x0900), 0x0111 },
++	{ CCI_REG16(0x0380), 0x0001 },
++	{ CCI_REG16(0x0382), 0x0001 },
++	{ CCI_REG16(0x0384), 0x0001 },
++	{ CCI_REG16(0x0386), 0x0001 },
++	{ CCI_REG16(0x0400), 0x0002 },
++	{ CCI_REG16(0x0404), 0x0010 },
++	{ CCI_REG16(0x0114), 0x0300 },
++	{ CCI_REG16(0x0110), 0x0002 },
++	{ CCI_REG16(0x112c), 0x0000 },
++	{ CCI_REG16(0x112e), 0x0000 },
++	{ CCI_REG16(0x0136), 0x17e1 },
++	{ CCI_REG16(0x0304), 0x0006 },
++	{ CCI_REG16(0x0306), 0x006f },
++	{ CCI_REG16(0x0302), 0x0001 },
++	{ CCI_REG16(0x0300), 0x0004 },
++	{ CCI_REG16(0x030c), 0x0003 },
++	{ CCI_REG16(0x030e), 0x0044 },
++	{ CCI_REG16(0x030a), 0x0001 },
++	{ CCI_REG16(0x0308), 0x0008 },
++	{ CCI_REG16(0x0342), 0x11f0 },
++	{ CCI_REG16(0x0340), 0x0c86 },
++	{ CCI_REG16(0x0202), 0x0200 },
++	{ CCI_REG16(0x0200), 0x0400 },
++	{ CCI_REG16(0x0b04), 0x0101 },
++	{ CCI_REG16(0x0b08), 0x0000 },
++	{ CCI_REG16(0x602a), 0x3058 },
++	{ CCI_REG16(0x6f12), 0x0800 },
++	{ CCI_REG16(0x0b00), 0x0007 },
++	{ CCI_REG16(0x3b3c), 0x0107 },
++	{ CCI_REG16(0x3b34), 0x3030 },
++	{ CCI_REG16(0x3b36), 0x3030 },
++	{ CCI_REG16(0x3b38), 0x3030 },
++	{ CCI_REG16(0x3b3a), 0x3030 },
++	{ CCI_REG16(0x306a), 0x0068 },
++	{ CCI_REG16(0x602a), 0x0216 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x70dc), 0x0000 },
++};
+diff --git a/drivers/media/i2c/s5k3m2.c b/drivers/media/i2c/s5k3m2.c
+new file mode 100644
+index 000000000..9d028e882
+--- /dev/null
++++ b/drivers/media/i2c/s5k3m2.c
+@@ -0,0 +1,911 @@
++// SPDX-License-Identifier: GPL-2.0
++// Copyright (c) 2025 Linaro Ltd
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regulator/consumer.h>
++#include <linux/units.h>
++#include <media/v4l2-cci.h>
++#include "s5k3m2-stock.h"
++/* Stock 1280x720 tables (libmmcamera offset 0x7fe8). */
++static const struct cci_reg_sequence s5k3m2_stock_1280x720[] = {
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x602a), 0x14f0 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x6f12), 0x0001 },
++	{ CCI_REG16(0x6028), 0x4000 },
++	{ CCI_REG16(0x0344), 0x00bc },
++	{ CCI_REG16(0x0346), 0x01dc },
++	{ CCI_REG16(0x0348), 0x0fc3 },
++	{ CCI_REG16(0x034a), 0x0a63 },
++	{ CCI_REG16(0x034c), 0x0500 },
++	{ CCI_REG16(0x034e), 0x02d0 },
++	{ CCI_REG16(0x0900), 0x0113 },
++	{ CCI_REG16(0x0380), 0x0001 },
++	{ CCI_REG16(0x0382), 0x0001 },
++	{ CCI_REG16(0x0384), 0x0001 },
++	{ CCI_REG16(0x0386), 0x0005 },
++	{ CCI_REG16(0x0400), 0x0001 },
++	{ CCI_REG16(0x0404), 0x0030 },
++	{ CCI_REG16(0x0114), 0x0300 },
++	{ CCI_REG16(0x0110), 0x0002 },
++	{ CCI_REG16(0x112c), 0x0000 },
++	{ CCI_REG16(0x112e), 0x0000 },
++	{ CCI_REG16(0x0136), 0x17e1 },
++	{ CCI_REG16(0x0304), 0x0006 },
++	{ CCI_REG16(0x0306), 0x006f },
++	{ CCI_REG16(0x0302), 0x0001 },
++	{ CCI_REG16(0x0300), 0x0004 },
++	{ CCI_REG16(0x030c), 0x0003 },
++	{ CCI_REG16(0x030e), 0x0044 },
++	{ CCI_REG16(0x030a), 0x0001 },
++	{ CCI_REG16(0x0308), 0x0008 },
++	{ CCI_REG16(0x0342), 0x11f0 },
++	{ CCI_REG16(0x0340), 0x0321 },
++	{ CCI_REG16(0x0202), 0x0200 },
++	{ CCI_REG16(0x0200), 0x0400 },
++	{ CCI_REG16(0x0b04), 0x0101 },
++	{ CCI_REG16(0x0b08), 0x0000 },
++	{ CCI_REG16(0x602a), 0x3058 },
++	{ CCI_REG16(0x6f12), 0x0800 },
++	{ CCI_REG16(0x0b00), 0x0007 },
++	{ CCI_REG16(0x3b3c), 0x0107 },
++	{ CCI_REG16(0x3b34), 0x3030 },
++	{ CCI_REG16(0x3b36), 0x3030 },
++	{ CCI_REG16(0x3b38), 0x3030 },
++	{ CCI_REG16(0x3b3a), 0x3030 },
++	{ CCI_REG16(0x306a), 0x0068 },
++	{ CCI_REG16(0x602a), 0x0216 },
++	{ CCI_REG16(0x6f12), 0x0000 },
++	{ CCI_REG16(0x70dc), 0x0000 },
++};
++
++/* Stock SRAM patch (libmmcamera offset 0x8318), applied after init. */
++
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-fwnode.h>
++
++/* Stock PLL rate is estimated; the real value is found by sweeping
++ * the link frequency from userspace (camcap link index). */
++#define S5K3M2_LINK_FREQ_400MHZ	(400000ULL * HZ_PER_KHZ)
++#define S5K3M2_LINK_FREQ_450MHZ	(450000ULL * HZ_PER_KHZ)
++#define S5K3M2_LINK_FREQ_487MHZ	(487000ULL * HZ_PER_KHZ)
++#define S5K3M2_LINK_FREQ_550MHZ	(550000ULL * HZ_PER_KHZ)
++#define S5K3M2_LINK_FREQ_600MHZ	(600000ULL * HZ_PER_KHZ)
++#define S5K3M2_MCLK_FREQ_24MHZ		(24 * HZ_PER_MHZ)
++#define S5K3M2_DATA_LANES		4
++
++/* Register map is similar to MIPI CCS compliant camera sensors */
++#define S5K3M2_REG_CHIP_ID		CCI_REG16(0x0000)
++#define S5K3M2_CHIP_ID			0x30d2
++
++/* Both streaming and flipping settings are controlled at the same time */
++#define S5K3M2_REG_CTRL_MODE		CCI_REG16(0x0100)
++#define S5K3M2_MODE_STREAMING		BIT(8)
++#define S5K3M2_VFLIP			BIT(1)
++#define S5K3M2_HFLIP			BIT(0)
++
++#define S5K3M2_REG_EXPOSURE		CCI_REG16(0x0202)
++#define S5K3M2_EXPOSURE_MIN		8
++#define S5K3M2_EXPOSURE_STEP		1
++#define S5K3M2_EXPOSURE_MARGIN		4
++
++#define S5K3M2_REG_AGAIN		CCI_REG16(0x0204)
++#define S5K3M2_AGAIN_MIN		1
++#define S5K3M2_AGAIN_MAX		16
++#define S5K3M2_AGAIN_STEP		1
++#define S5K3M2_AGAIN_DEFAULT		1
++#define S5K3M2_AGAIN_SHIFT		5
++
++#define S5K3M2_REG_VTS			CCI_REG16(0x0340)
++#define S5K3M2_VTS_MAX			0xffff
++
++#define S5K3M2_REG_HTS			CCI_REG16(0x0342)
++#define S5K3M2_REG_X_ADDR_START		CCI_REG16(0x0344)
++#define S5K3M2_REG_Y_ADDR_START		CCI_REG16(0x0346)
++#define S5K3M2_REG_X_ADDR_END		CCI_REG16(0x0348)
++#define S5K3M2_REG_Y_ADDR_END		CCI_REG16(0x034a)
++#define S5K3M2_REG_X_OUTPUT_SIZE	CCI_REG16(0x034c)
++#define S5K3M2_REG_Y_OUTPUT_SIZE	CCI_REG16(0x034e)
++
++#define S5K3M2_REG_TEST_PATTERN		CCI_REG16(0x0600)
++
++#define to_s5k3m2(_sd)			container_of(_sd, struct s5k3m2, sd)
++
++static const s64 s5k3m2_link_freq_menu[] = {
++	S5K3M2_LINK_FREQ_550MHZ,
++	S5K3M2_LINK_FREQ_400MHZ,
++	S5K3M2_LINK_FREQ_450MHZ,
++	S5K3M2_LINK_FREQ_487MHZ,
++	S5K3M2_LINK_FREQ_600MHZ,
++};
++
++/* List of supported formats to cover horizontal and vertical flip controls */
++static const u32 s5k3m2_mbus_formats[] = {
++	MEDIA_BUS_FMT_SGRBG10_1X10,	MEDIA_BUS_FMT_SRGGB10_1X10,
++	MEDIA_BUS_FMT_SBGGR10_1X10,	MEDIA_BUS_FMT_SGBRG10_1X10,
++};
++
++struct s5k3m2_reg_list {
++	const struct cci_reg_sequence *regs;
++	unsigned int num_regs;
++};
++
++struct s5k3m2_mode {
++	u32 width;			/* Frame width in pixels */
++	u32 height;			/* Frame height in pixels */
++	u32 hts;			/* Horizontal timing size */
++	u32 vts;			/* Default vertical timing size */
++	u32 exposure;			/* Default exposure value */
++
++	const struct s5k3m2_reg_list reg_list;	/* Sensor register setting */
++};
++
++static const char * const s5k3m2_test_pattern_menu[] = {
++	"Disabled",
++	"Solid colour",
++	"Colour bars",
++	"Fade to grey colour bars",
++	"PN9",
++};
++
++/* Osprey powers AVDD/DVDD through GPIO-controlled rails, so only the
++ * PM8916 regulators are modelled here. Shared VANA (gpio33) also feeds
++ * the front sensor; see the camera-id probe notes. */
++static const char * const s5k3m2_supply_names[] = {
++	"vaf",	/* Autofocus power (pm8916_l17) */
++	"vio",	/* Digital I/O power (pm8916_l10) */
++};
++
++#define S5K3M2_NUM_SUPPLIES	ARRAY_SIZE(s5k3m2_supply_names)
++
++struct s5k3m2 {
++	struct device *dev;
++	struct regmap *regmap;
++	struct clk *mclk;
++	struct gpio_desc *reset_gpio;
++	struct regulator *analog_supply;
++	struct gpio_desc *digital_gpio;
++	struct regulator_bulk_data supplies[S5K3M2_NUM_SUPPLIES];
++
++	struct v4l2_subdev sd;
++	struct media_pad pad;
++
++	struct v4l2_ctrl_handler ctrl_handler;
++	struct v4l2_ctrl *link_freq;
++	struct v4l2_ctrl *pixel_rate;
++	struct v4l2_ctrl *hblank;
++	struct v4l2_ctrl *vblank;
++	struct v4l2_ctrl *exposure;
++	struct v4l2_ctrl *vflip;
++	struct v4l2_ctrl *hflip;
++
++	const struct s5k3m2_mode *mode;
++};
++
++
++
++static const struct cci_reg_sequence s5k3m2_4208x3120_30fps_mode[] = {
++	/* Stock 4160x3120 tables; only this mode is validated. */
++#include "s5k3m2-stock-mode.inc"
++};
++
++
++static const struct s5k3m2_mode s5k3m2_supported_modes[] = {
++	{
++		.width = 4160,
++		.height = 3120,
++		.hts = 0x11f0,
++		// Keep the minimum period below 1/30 s for legacy video.
++		.vts = 0x0c76,
++		.exposure = 256,
++		.reg_list = {
++			.regs = s5k3m2_4208x3120_30fps_mode,
++			.num_regs = ARRAY_SIZE(s5k3m2_4208x3120_30fps_mode),
++		},
++	},
++	{
++		.width = 1280,
++		.height = 720,
++		.hts = 0x11f0,
++		// Allow normal 30fps exposure instead of the stock 120fps ceiling.
++		// Keep the minimum period below 1/30 s for legacy video.
++		.vts = 0x0c76,
++		.exposure = 256,
++		.reg_list = {
++			.regs = s5k3m2_stock_1280x720,
++			.num_regs = ARRAY_SIZE(s5k3m2_stock_1280x720),
++		},
++	},
++};
++
++static int s5k3m2_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct s5k3m2 *s5k3m2 = container_of(ctrl->handler, struct s5k3m2,
++					     ctrl_handler);
++	const struct s5k3m2_mode *mode = s5k3m2->mode;
++	s64 exposure_max;
++	int ret;
++
++	/* Propagate change of current control to all related controls */
++	switch (ctrl->id) {
++	case V4L2_CID_HFLIP:
++	case V4L2_CID_VFLIP:
++		/* The orientation settings are applied along with streaming */
++		return 0;
++	case V4L2_CID_VBLANK:
++		/* Update max exposure while meeting expected vblanking */
++		exposure_max = mode->height + ctrl->val - S5K3M2_EXPOSURE_MARGIN;
++		__v4l2_ctrl_modify_range(s5k3m2->exposure,
++					 s5k3m2->exposure->minimum,
++					 exposure_max,
++					 s5k3m2->exposure->step,
++					 s5k3m2->exposure->default_value);
++		break;
++	}
++
++	/* V4L2 controls are applied, when sensor is powered up for streaming */
++	if (!pm_runtime_get_if_active(s5k3m2->dev))
++		return 0;
++
++	switch (ctrl->id) {
++	case V4L2_CID_ANALOGUE_GAIN:
++		ret = cci_write(s5k3m2->regmap, S5K3M2_REG_AGAIN,
++				ctrl->val << S5K3M2_AGAIN_SHIFT, NULL);
++		break;
++	case V4L2_CID_EXPOSURE:
++		ret = cci_write(s5k3m2->regmap, S5K3M2_REG_EXPOSURE,
++				ctrl->val, NULL);
++		break;
++	case V4L2_CID_VBLANK:
++		ret = cci_write(s5k3m2->regmap, S5K3M2_REG_VTS,
++				ctrl->val + mode->height, NULL);
++		break;
++	case V4L2_CID_TEST_PATTERN:
++		ret = cci_write(s5k3m2->regmap, S5K3M2_REG_TEST_PATTERN,
++				ctrl->val, NULL);
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++
++	pm_runtime_put(s5k3m2->dev);
++
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops s5k3m2_ctrl_ops = {
++	.s_ctrl = s5k3m2_set_ctrl,
++};
++
++static inline u64 s5k3m2_freq_to_pixel_rate(const u64 freq)
++{
++	return div_u64(freq * 2 * S5K3M2_DATA_LANES, 10);
++}
++
++static int s5k3m2_init_controls(struct s5k3m2 *s5k3m2)
++{
++	struct v4l2_ctrl_handler *ctrl_hdlr = &s5k3m2->ctrl_handler;
++	const struct s5k3m2_mode *mode = s5k3m2->mode;
++	s64 pixel_rate, hblank, vblank, exposure_max;
++	struct v4l2_fwnode_device_properties props;
++	int ret;
++
++	v4l2_ctrl_handler_init(ctrl_hdlr, 9);
++
++	s5k3m2->link_freq = v4l2_ctrl_new_int_menu(ctrl_hdlr, &s5k3m2_ctrl_ops,
++					V4L2_CID_LINK_FREQ,
++					ARRAY_SIZE(s5k3m2_link_freq_menu) - 1,
++					0, s5k3m2_link_freq_menu);
++	if (s5k3m2->link_freq)
++		s5k3m2->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	pixel_rate = s5k3m2_freq_to_pixel_rate(s5k3m2_link_freq_menu[0]);
++	s5k3m2->pixel_rate = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3m2_ctrl_ops,
++					       V4L2_CID_PIXEL_RATE,
++					       0, pixel_rate, 1, pixel_rate);
++
++	hblank = mode->hts - mode->width;
++	s5k3m2->hblank = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3m2_ctrl_ops,
++					   V4L2_CID_HBLANK, hblank,
++					   hblank, 1, hblank);
++	if (s5k3m2->hblank)
++		s5k3m2->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	vblank = mode->vts - mode->height;
++	s5k3m2->vblank = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3m2_ctrl_ops,
++					   V4L2_CID_VBLANK, vblank,
++					   S5K3M2_VTS_MAX - mode->height, 1,
++					   vblank);
++
++	v4l2_ctrl_new_std(ctrl_hdlr, &s5k3m2_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
++			  S5K3M2_AGAIN_MIN, S5K3M2_AGAIN_MAX,
++			  S5K3M2_AGAIN_STEP, S5K3M2_AGAIN_DEFAULT);
++
++	exposure_max = mode->vts - S5K3M2_EXPOSURE_MARGIN;
++	s5k3m2->exposure = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3m2_ctrl_ops,
++					     V4L2_CID_EXPOSURE,
++					     S5K3M2_EXPOSURE_MIN,
++					     exposure_max,
++					     S5K3M2_EXPOSURE_STEP,
++					     mode->exposure);
++
++	v4l2_ctrl_new_std_menu_items(ctrl_hdlr, &s5k3m2_ctrl_ops,
++				     V4L2_CID_TEST_PATTERN,
++				     ARRAY_SIZE(s5k3m2_test_pattern_menu) - 1,
++				     0, 0, s5k3m2_test_pattern_menu);
++
++	s5k3m2->hflip = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3m2_ctrl_ops,
++					  V4L2_CID_HFLIP, 0, 1, 1, 0);
++	if (s5k3m2->hflip)
++		s5k3m2->hflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
++
++	s5k3m2->vflip = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3m2_ctrl_ops,
++					  V4L2_CID_VFLIP, 0, 1, 1, 0);
++	if (s5k3m2->vflip)
++		s5k3m2->vflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
++
++	ret = v4l2_fwnode_device_parse(s5k3m2->dev, &props);
++	if (ret)
++		goto error_free_hdlr;
++
++	ret = v4l2_ctrl_new_fwnode_properties(ctrl_hdlr, &s5k3m2_ctrl_ops,
++					      &props);
++	if (ret)
++		goto error_free_hdlr;
++
++	s5k3m2->sd.ctrl_handler = ctrl_hdlr;
++
++	return 0;
++
++error_free_hdlr:
++	v4l2_ctrl_handler_free(ctrl_hdlr);
++
++	return ret;
++}
++
++static int s5k3m2_enable_streams(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state, u32 pad,
++				 u64 streams_mask)
++{
++	struct s5k3m2 *s5k3m2 = to_s5k3m2(sd);
++	const struct s5k3m2_reg_list *reg_list = &s5k3m2->mode->reg_list;
++	int ret;
++
++	ret = pm_runtime_resume_and_get(s5k3m2->dev);
++	if (ret)
++		return ret;
++
++	/* Sensor init settings */
++	cci_multi_reg_write(s5k3m2->regmap, s5k3m2_stock_init,
++			    ARRAY_SIZE(s5k3m2_stock_init), &ret);
++	if (ret)
++		goto error;
++	/* Stock init descriptor requests 10 ms settling. */
++	msleep(10);
++	cci_multi_reg_write(s5k3m2->regmap, reg_list->regs,
++			    reg_list->num_regs, &ret);
++	if (ret)
++		goto error;
++
++	/* Stock mode descriptor requests 10 ms settling. */
++	msleep(10);
++	ret = __v4l2_ctrl_handler_setup(s5k3m2->sd.ctrl_handler);
++	if (ret)
++		goto error;
++
++	cci_write(s5k3m2->regmap, S5K3M2_REG_CTRL_MODE,
++		  S5K3M2_MODE_STREAMING |
++		  (s5k3m2->vflip->val ? S5K3M2_VFLIP : 0) |
++		  (s5k3m2->hflip->val ? S5K3M2_HFLIP : 0), &ret);
++	if (ret)
++		goto error;
++
++	return 0;
++
++error:
++	dev_err(s5k3m2->dev, "failed to start streaming: %d\n", ret);
++	pm_runtime_put_autosuspend(s5k3m2->dev);
++
++	return ret;
++}
++
++static int s5k3m2_disable_streams(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state, u32 pad,
++				  u64 streams_mask)
++{
++	struct s5k3m2 *s5k3m2 = to_s5k3m2(sd);
++	int ret;
++
++	ret = cci_write(s5k3m2->regmap, S5K3M2_REG_CTRL_MODE, 0, NULL);
++	if (ret)
++		dev_err(s5k3m2->dev, "failed to stop streaming: %d\n", ret);
++
++	pm_runtime_put_autosuspend(s5k3m2->dev);
++
++	return ret;
++}
++
++static u32 s5k3m2_get_format_code(struct s5k3m2 *s5k3m2)
++{
++	unsigned int i;
++
++	i = (s5k3m2->vflip->val ? 2 : 0) | (s5k3m2->hflip->val ? 1 : 0);
++
++	return s5k3m2_mbus_formats[i];
++}
++
++static void s5k3m2_update_pad_format(struct s5k3m2 *s5k3m2,
++				     const struct s5k3m2_mode *mode,
++				     struct v4l2_mbus_framefmt *fmt)
++{
++	fmt->code = s5k3m2_get_format_code(s5k3m2);
++	fmt->width = mode->width;
++	fmt->height = mode->height;
++	fmt->field = V4L2_FIELD_NONE;
++	fmt->colorspace = V4L2_COLORSPACE_SRGB;
++	fmt->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
++	fmt->quantization = V4L2_QUANTIZATION_FULL_RANGE;
++	fmt->xfer_func = V4L2_XFER_FUNC_NONE;
++}
++
++static int s5k3m2_set_pad_format(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_format *fmt)
++{
++	struct s5k3m2 *s5k3m2 = to_s5k3m2(sd);
++	s64 hblank, vblank, exposure_max;
++	const struct s5k3m2_mode *mode;
++
++	mode = v4l2_find_nearest_size(s5k3m2_supported_modes,
++				      ARRAY_SIZE(s5k3m2_supported_modes),
++				      width, height,
++				      fmt->format.width, fmt->format.height);
++
++	s5k3m2_update_pad_format(s5k3m2, mode, &fmt->format);
++
++	/* Format code could be updated with respect to flip controls */
++	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY || s5k3m2->mode == mode)
++		goto set_format;
++
++	s5k3m2->mode = mode;
++
++	/* Update limits and set FPS and exposure to default values */
++	hblank = mode->hts - mode->width;
++	__v4l2_ctrl_modify_range(s5k3m2->hblank, hblank, hblank, 1, hblank);
++
++	vblank = mode->vts - mode->height;
++	__v4l2_ctrl_modify_range(s5k3m2->vblank, vblank,
++				 S5K3M2_VTS_MAX - mode->height, 1, vblank);
++	__v4l2_ctrl_s_ctrl(s5k3m2->vblank, vblank);
++
++	exposure_max = mode->vts - S5K3M2_EXPOSURE_MARGIN;
++	__v4l2_ctrl_modify_range(s5k3m2->exposure, S5K3M2_EXPOSURE_MIN,
++				 exposure_max, S5K3M2_EXPOSURE_STEP,
++				 mode->exposure);
++	__v4l2_ctrl_s_ctrl(s5k3m2->exposure, mode->exposure);
++
++	if (s5k3m2->sd.ctrl_handler->error)
++		return s5k3m2->sd.ctrl_handler->error;
++
++	s5k3m2->mode = mode;
++
++set_format:
++	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
++
++	return 0;
++}
++
++static int s5k3m2_enum_mbus_code(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *sd_state,
++				 struct v4l2_subdev_mbus_code_enum *code)
++{
++	struct s5k3m2 *s5k3m2 = to_s5k3m2(sd);
++
++	/* Media bus code index is constant, but code formats are not */
++	if (code->index > 0)
++		return -EINVAL;
++
++	code->code = s5k3m2_get_format_code(s5k3m2);
++
++	return 0;
++}
++
++static int s5k3m2_enum_frame_size(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *sd_state,
++				  struct v4l2_subdev_frame_size_enum *fse)
++{
++	struct s5k3m2 *s5k3m2 = to_s5k3m2(sd);
++
++	if (fse->index >= ARRAY_SIZE(s5k3m2_supported_modes))
++		return -EINVAL;
++
++	if (fse->code != s5k3m2_get_format_code(s5k3m2))
++		return -EINVAL;
++
++	fse->min_width = s5k3m2_supported_modes[fse->index].width;
++	fse->max_width = fse->min_width;
++	fse->min_height = s5k3m2_supported_modes[fse->index].height;
++	fse->max_height = fse->min_height;
++
++	return 0;
++}
++
++static int s5k3m2_get_selection(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *sd_state,
++				struct v4l2_subdev_selection *sel)
++{
++	struct s5k3m2 *s5k3m2 = to_s5k3m2(sd);
++
++	if (sel->which != V4L2_SUBDEV_FORMAT_ACTIVE)
++		return -EINVAL;
++
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++		sel->r.left = 0;
++		sel->r.top = 0;
++		sel->r.width = s5k3m2->mode->width;
++		sel->r.height = s5k3m2->mode->height;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++static int s5k3m2_init_state(struct v4l2_subdev *sd,
++			     struct v4l2_subdev_state *state)
++{
++	struct s5k3m2 *s5k3m2 = to_s5k3m2(sd);
++	struct v4l2_subdev_format fmt = {
++		.which = V4L2_SUBDEV_FORMAT_TRY,
++		.pad = 0,
++		.format = {
++			/* Media bus code depends on current flip controls */
++			.width = s5k3m2->mode->width,
++			.height = s5k3m2->mode->height,
++		},
++	};
++
++	s5k3m2_set_pad_format(sd, state, &fmt);
++
++	return 0;
++}
++
++static const struct v4l2_subdev_video_ops s5k3m2_video_ops = {
++	.s_stream = v4l2_subdev_s_stream_helper,
++};
++
++static const struct v4l2_subdev_pad_ops s5k3m2_pad_ops = {
++	.set_fmt = s5k3m2_set_pad_format,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.get_selection = s5k3m2_get_selection,
++	.enum_mbus_code = s5k3m2_enum_mbus_code,
++	.enum_frame_size = s5k3m2_enum_frame_size,
++	.enable_streams = s5k3m2_enable_streams,
++	.disable_streams = s5k3m2_disable_streams,
++};
++
++static const struct v4l2_subdev_ops s5k3m2_subdev_ops = {
++	.video = &s5k3m2_video_ops,
++	.pad = &s5k3m2_pad_ops,
++};
++
++static const struct v4l2_subdev_internal_ops s5k3m2_internal_ops = {
++	.init_state = s5k3m2_init_state,
++};
++
++static const struct media_entity_operations s5k3m2_subdev_entity_ops = {
++	.link_validate = v4l2_subdev_link_validate,
++};
++
++static int s5k3m2_identify_sensor(struct s5k3m2 *s5k3m2)
++{
++	u64 val;
++	int ret;
++
++	ret = cci_read(s5k3m2->regmap, S5K3M2_REG_CHIP_ID, &val, NULL);
++	if (ret) {
++		dev_err(s5k3m2->dev, "failed to read chip id: %d\n", ret);
++		return ret;
++	}
++
++	if (val != S5K3M2_CHIP_ID) {
++		dev_err(s5k3m2->dev, "chip id mismatch: %x!=%llx\n",
++			S5K3M2_CHIP_ID, val);
++		return -ENODEV;
++	}
++
++	return 0;
++}
++
++static int s5k3m2_check_hwcfg(struct s5k3m2 *s5k3m2)
++{
++	struct fwnode_handle *fwnode = dev_fwnode(s5k3m2->dev), *ep;
++	struct v4l2_fwnode_endpoint bus_cfg = {
++		.bus = {
++			.mipi_csi2 = {
++				.num_data_lanes = S5K3M2_DATA_LANES,
++			},
++		},
++		.bus_type = V4L2_MBUS_CSI2_DPHY,
++	};
++	unsigned long freq_bitmap;
++	int ret;
++
++	if (!fwnode)
++		return -ENODEV;
++
++	ep = fwnode_graph_get_next_endpoint(fwnode, NULL);
++	if (!ep)
++		return -EINVAL;
++
++	ret = v4l2_fwnode_endpoint_alloc_parse(ep, &bus_cfg);
++	fwnode_handle_put(ep);
++	if (ret)
++		return ret;
++
++	if (bus_cfg.bus.mipi_csi2.num_data_lanes != S5K3M2_DATA_LANES) {
++		dev_err(s5k3m2->dev, "Invalid number of data lanes: %u\n",
++			bus_cfg.bus.mipi_csi2.num_data_lanes);
++		ret = -EINVAL;
++		goto endpoint_free;
++	}
++
++	ret = v4l2_link_freq_to_bitmap(s5k3m2->dev, bus_cfg.link_frequencies,
++				       bus_cfg.nr_of_link_frequencies,
++				       s5k3m2_link_freq_menu,
++				       ARRAY_SIZE(s5k3m2_link_freq_menu),
++				       &freq_bitmap);
++
++endpoint_free:
++	v4l2_fwnode_endpoint_free(&bus_cfg);
++
++	return ret;
++}
++
++static int s5k3m2_power_on(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct s5k3m2 *s5k3m2 = to_s5k3m2(sd);
++	int ret;
++
++	/* Power sequence recovered from this device's stock sensor setup. */
++	ret = regulator_enable(s5k3m2->analog_supply);
++	if (ret)
++		return ret;
++	usleep_range(1000, 1500);
++
++	ret = regulator_bulk_enable(S5K3M2_NUM_SUPPLIES, s5k3m2->supplies);
++	if (ret)
++		goto disable_analog;
++	usleep_range(1000, 1500);
++
++	gpiod_set_value_cansleep(s5k3m2->digital_gpio, 1);
++	usleep_range(1000, 1500);
++
++	ret = clk_prepare_enable(s5k3m2->mclk);
++	if (ret)
++		goto disable_regulators;
++	usleep_range(2000, 2500);
++
++	gpiod_set_value_cansleep(s5k3m2->reset_gpio, 0);
++	usleep_range(1000, 1500);
++
++	return 0;
++
++disable_regulators:
++	gpiod_set_value_cansleep(s5k3m2->digital_gpio, 0);
++	regulator_bulk_disable(S5K3M2_NUM_SUPPLIES, s5k3m2->supplies);
++disable_analog:
++	regulator_disable(s5k3m2->analog_supply);
++
++	return ret;
++}
++
++static int s5k3m2_power_off(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct s5k3m2 *s5k3m2 = to_s5k3m2(sd);
++
++	gpiod_set_value_cansleep(s5k3m2->reset_gpio, 1);
++	usleep_range(1000, 1500);
++
++	clk_disable_unprepare(s5k3m2->mclk);
++
++	gpiod_set_value_cansleep(s5k3m2->digital_gpio, 0);
++	usleep_range(1000, 1500);
++	regulator_disable(s5k3m2->analog_supply);
++	usleep_range(1000, 1500);
++
++	regulator_bulk_disable(S5K3M2_NUM_SUPPLIES, s5k3m2->supplies);
++
++	return 0;
++}
++
++static int s5k3m2_probe(struct i2c_client *client)
++{
++	struct s5k3m2 *s5k3m2;
++	unsigned long freq;
++	unsigned int i;
++	int ret;
++
++	s5k3m2 = devm_kzalloc(&client->dev, sizeof(*s5k3m2), GFP_KERNEL);
++	if (!s5k3m2)
++		return -ENOMEM;
++
++	s5k3m2->dev = &client->dev;
++	v4l2_i2c_subdev_init(&s5k3m2->sd, client, &s5k3m2_subdev_ops);
++
++	s5k3m2->regmap = devm_cci_regmap_init_i2c(client, 16);
++	if (IS_ERR(s5k3m2->regmap))
++		return dev_err_probe(s5k3m2->dev, PTR_ERR(s5k3m2->regmap),
++				     "failed to init CCI\n");
++
++	s5k3m2->mclk = devm_v4l2_sensor_clk_get(s5k3m2->dev, NULL);
++	if (IS_ERR(s5k3m2->mclk))
++		return dev_err_probe(s5k3m2->dev, PTR_ERR(s5k3m2->mclk),
++				     "failed to get MCLK clock\n");
++
++	freq = clk_get_rate(s5k3m2->mclk);
++	/* Osprey feeds 23.88 MHz (stock rate, GCC rounds it to 23880597 Hz);
++	 * 24 MHz tables are kept and validated on hardware, starting with
++	 * the test pattern. */
++	if (freq != S5K3M2_MCLK_FREQ_24MHZ && (freq < 23800000 || freq > 23900000))
++		return dev_err_probe(s5k3m2->dev, -EINVAL,
++				     "MCLK clock frequency %lu is not supported\n",
++				     freq);
++
++	ret = s5k3m2_check_hwcfg(s5k3m2);
++	if (ret)
++		return dev_err_probe(s5k3m2->dev, ret,
++				     "failed to check HW configuration\n");
++
++    s5k3m2->analog_supply = devm_regulator_get(s5k3m2->dev, "vana");
++    if (IS_ERR(s5k3m2->analog_supply))
++        return dev_err_probe(s5k3m2->dev, PTR_ERR(s5k3m2->analog_supply),
++                             "failed to get shared analog supply\n");
++
++	s5k3m2->digital_gpio = devm_gpiod_get(s5k3m2->dev, "digital-enable",
++					     GPIOD_OUT_LOW);
++	if (IS_ERR(s5k3m2->digital_gpio))
++		return dev_err_probe(s5k3m2->dev, PTR_ERR(s5k3m2->digital_gpio),
++				     "failed to get digital enable gpio\n");
++
++	s5k3m2->reset_gpio = devm_gpiod_get_optional(s5k3m2->dev, "reset",
++						     GPIOD_OUT_HIGH);
++	if (IS_ERR(s5k3m2->reset_gpio))
++		return dev_err_probe(s5k3m2->dev, PTR_ERR(s5k3m2->reset_gpio),
++				     "cannot get reset GPIO\n");
++
++	for (i = 0; i < S5K3M2_NUM_SUPPLIES; i++)
++		s5k3m2->supplies[i].supply = s5k3m2_supply_names[i];
++
++	ret = devm_regulator_bulk_get(s5k3m2->dev, S5K3M2_NUM_SUPPLIES,
++				      s5k3m2->supplies);
++	if (ret)
++		return dev_err_probe(s5k3m2->dev, ret,
++				     "failed to get supply regulators\n");
++
++	/* The sensor must be powered on to read the CHIP_ID register */
++	ret = s5k3m2_power_on(s5k3m2->dev);
++	if (ret)
++		return ret;
++
++	ret = s5k3m2_identify_sensor(s5k3m2);
++	if (ret) {
++		dev_err_probe(s5k3m2->dev, ret, "failed to find sensor\n");
++		goto power_off;
++	}
++
++	s5k3m2->mode = &s5k3m2_supported_modes[0];
++	ret = s5k3m2_init_controls(s5k3m2);
++	if (ret) {
++		dev_err_probe(s5k3m2->dev, ret, "failed to init controls\n");
++		goto power_off;
++	}
++
++	s5k3m2->sd.state_lock = s5k3m2->ctrl_handler.lock;
++	s5k3m2->sd.internal_ops = &s5k3m2_internal_ops;
++	s5k3m2->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	s5k3m2->sd.entity.ops = &s5k3m2_subdev_entity_ops;
++	s5k3m2->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
++	s5k3m2->pad.flags = MEDIA_PAD_FL_SOURCE;
++
++	ret = media_entity_pads_init(&s5k3m2->sd.entity, 1, &s5k3m2->pad);
++	if (ret) {
++		dev_err_probe(s5k3m2->dev, ret,
++			      "failed to init media entity pads\n");
++		goto v4l2_ctrl_handler_free;
++	}
++
++	ret = v4l2_subdev_init_finalize(&s5k3m2->sd);
++	if (ret < 0) {
++		dev_err_probe(s5k3m2->dev, ret,
++			      "failed to init media entity pads\n");
++		goto media_entity_cleanup;
++	}
++
++	pm_runtime_set_active(s5k3m2->dev);
++	pm_runtime_enable(s5k3m2->dev);
++
++	ret = v4l2_async_register_subdev_sensor(&s5k3m2->sd);
++	if (ret < 0) {
++		dev_err_probe(s5k3m2->dev, ret,
++			      "failed to register V4L2 subdev\n");
++		goto subdev_cleanup;
++	}
++
++	pm_runtime_set_autosuspend_delay(s5k3m2->dev, 1000);
++	pm_runtime_use_autosuspend(s5k3m2->dev);
++	pm_runtime_idle(s5k3m2->dev);
++
++	return 0;
++
++subdev_cleanup:
++	v4l2_subdev_cleanup(&s5k3m2->sd);
++	pm_runtime_disable(s5k3m2->dev);
++	pm_runtime_set_suspended(s5k3m2->dev);
++
++media_entity_cleanup:
++	media_entity_cleanup(&s5k3m2->sd.entity);
++
++v4l2_ctrl_handler_free:
++	v4l2_ctrl_handler_free(s5k3m2->sd.ctrl_handler);
++
++power_off:
++	s5k3m2_power_off(s5k3m2->dev);
++
++	return ret;
++}
++
++static void s5k3m2_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct s5k3m2 *s5k3m2 = to_s5k3m2(sd);
++
++	v4l2_async_unregister_subdev(sd);
++	v4l2_subdev_cleanup(sd);
++	media_entity_cleanup(&sd->entity);
++	v4l2_ctrl_handler_free(sd->ctrl_handler);
++	pm_runtime_disable(s5k3m2->dev);
++
++	if (!pm_runtime_status_suspended(s5k3m2->dev)) {
++		s5k3m2_power_off(s5k3m2->dev);
++		pm_runtime_set_suspended(s5k3m2->dev);
++	}
++}
++
++static const struct dev_pm_ops s5k3m2_pm_ops = {
++	SET_RUNTIME_PM_OPS(s5k3m2_power_off, s5k3m2_power_on, NULL)
++};
++
++static const struct of_device_id s5k3m2_of_match[] = {
++	{ .compatible = "samsung,s5k3m2" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, s5k3m2_of_match);
++
++static struct i2c_driver s5k3m2_i2c_driver = {
++	.driver = {
++		.name = "s5k3m2",
++		.pm = &s5k3m2_pm_ops,
++		.of_match_table = s5k3m2_of_match,
++	},
++	.probe = s5k3m2_probe,
++	.remove = s5k3m2_remove,
++};
++
++module_i2c_driver(s5k3m2_i2c_driver);
++
++MODULE_AUTHOR("Vladimir Zapolskiy <vladimir.zapolskiy@linaro.org>");
++MODULE_DESCRIPTION("Samsung S5K3M2 image sensor driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/media/i2c/s5k5e2.c b/drivers/media/i2c/s5k5e2.c
+new file mode 100644
+index 000000000..aa47fcafb
+--- /dev/null
++++ b/drivers/media/i2c/s5k5e2.c
+@@ -0,0 +1,1011 @@
++// SPDX-License-Identifier: GPL-2.0
++// Copyright (c) 2025 Linaro Ltd
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regulator/consumer.h>
++#include <linux/units.h>
++#include <media/v4l2-cci.h>
++
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-fwnode.h>
++
++/* Stock PLL rate is estimated; the real value is found by sweeping
++ * the link frequency from userspace (camcap link index). */
++#define S5K5E2_LINK_FREQ_400MHZ	(400000ULL * HZ_PER_KHZ)
++#define S5K5E2_LINK_FREQ_450MHZ	(450000ULL * HZ_PER_KHZ)
++#define S5K5E2_LINK_FREQ_487MHZ	(487000ULL * HZ_PER_KHZ)
++#define S5K5E2_LINK_FREQ_550MHZ	(550000ULL * HZ_PER_KHZ)
++#define S5K5E2_LINK_FREQ_600MHZ	(600000ULL * HZ_PER_KHZ)
++#define S5K5E2_MCLK_FREQ_24MHZ		(24 * HZ_PER_MHZ)
++#define S5K5E2_DATA_LANES		2
++
++/* Register map is similar to MIPI CCS compliant camera sensors */
++#define S5K5E2_REG_CHIP_ID		CCI_REG16(0x0000)
++#define S5K5E2_CHIP_ID			0x5e20
++
++/* Both streaming and flipping settings are controlled at the same time */
++#define S5K5E2_REG_CTRL_MODE		CCI_REG8(0x0100)
++#define S5K5E2_MODE_STREAMING		BIT(0)
++#define S5K5E2_VFLIP			BIT(1)
++#define S5K5E2_HFLIP			BIT(0)
++
++#define S5K5E2_REG_EXPOSURE		CCI_REG16(0x0202)
++#define S5K5E2_EXPOSURE_MIN		8
++#define S5K5E2_EXPOSURE_STEP		1
++#define S5K5E2_EXPOSURE_MARGIN		4
++
++#define S5K5E2_REG_AGAIN		CCI_REG16(0x0204)
++#define S5K5E2_AGAIN_MIN		1
++#define S5K5E2_AGAIN_MAX		16
++#define S5K5E2_AGAIN_STEP		1
++#define S5K5E2_AGAIN_DEFAULT		1
++#define S5K5E2_AGAIN_SHIFT		5
++
++#define S5K5E2_REG_VTS			CCI_REG16(0x0340)
++#define S5K5E2_VTS_MAX			0xffff
++
++#define S5K5E2_REG_HTS			CCI_REG16(0x0342)
++#define S5K5E2_REG_X_ADDR_START		CCI_REG16(0x0344)
++#define S5K5E2_REG_Y_ADDR_START		CCI_REG16(0x0346)
++#define S5K5E2_REG_X_ADDR_END		CCI_REG16(0x0348)
++#define S5K5E2_REG_Y_ADDR_END		CCI_REG16(0x034a)
++#define S5K5E2_REG_X_OUTPUT_SIZE	CCI_REG16(0x034c)
++#define S5K5E2_REG_Y_OUTPUT_SIZE	CCI_REG16(0x034e)
++
++#define S5K5E2_REG_TEST_PATTERN		CCI_REG16(0x0600)
++
++#define to_s5k5e2(_sd)			container_of(_sd, struct s5k5e2, sd)
++
++static const s64 s5k5e2_link_freq_menu[] = { 450000000 };
++
++/* List of supported formats to cover horizontal and vertical flip controls */
++static const u32 s5k5e2_mbus_formats[] = {
++	MEDIA_BUS_FMT_SGRBG10_1X10,	MEDIA_BUS_FMT_SRGGB10_1X10,
++	MEDIA_BUS_FMT_SBGGR10_1X10,	MEDIA_BUS_FMT_SGBRG10_1X10,
++};
++
++struct s5k5e2_reg_list {
++	const struct cci_reg_sequence *regs;
++	unsigned int num_regs;
++};
++
++struct s5k5e2_mode {
++	u32 width;			/* Frame width in pixels */
++	u32 height;			/* Frame height in pixels */
++	u32 hts;			/* Horizontal timing size */
++	u32 vts;			/* Default vertical timing size */
++	u32 exposure;			/* Default exposure value */
++
++	const struct s5k5e2_reg_list reg_list;	/* Sensor register setting */
++};
++
++static const char * const s5k5e2_test_pattern_menu[] = {
++	"Disabled",
++	"Solid colour",
++	"Colour bars",
++	"Fade to grey colour bars",
++	"PN9",
++};
++
++/* Osprey powers AVDD/DVDD through GPIO-controlled rails, so only the
++ * PM8916 regulators are modelled here. Shared VANA (gpio33) also feeds
++ * the front sensor; see the camera-id probe notes. */
++static const char * const s5k5e2_supply_names[] = {
++	"vana",	/* Shared GPIO-controlled analog rail */
++	"avdd", /* S5K5E2 requires shared PM8916 L17 (2.85V). */
++	"vio",	/* Digital I/O power (pm8916_l10) */
++};
++
++#define S5K5E2_NUM_SUPPLIES	ARRAY_SIZE(s5k5e2_supply_names)
++
++struct s5k5e2 {
++	struct device *dev;
++	struct regmap *regmap;
++	struct clk *mclk;
++	struct gpio_desc *reset_gpio;
++	
++	struct gpio_desc *digital_gpio;
++	struct regulator_bulk_data supplies[S5K5E2_NUM_SUPPLIES];
++
++	struct v4l2_subdev sd;
++	struct media_pad pad;
++
++	struct v4l2_ctrl_handler ctrl_handler;
++	struct v4l2_ctrl *link_freq;
++	struct v4l2_ctrl *pixel_rate;
++	struct v4l2_ctrl *hblank;
++	struct v4l2_ctrl *vblank;
++	struct v4l2_ctrl *exposure;
++	struct v4l2_ctrl *vflip;
++	struct v4l2_ctrl *hflip;
++
++	const struct s5k5e2_mode *mode;
++};
++
++
++
++static const struct cci_reg_sequence s5k5e2_stock_init[] = {
++	{ CCI_REG8(0x3000), 0x04 },
++	{ CCI_REG8(0x3002), 0x03 },
++	{ CCI_REG8(0x3003), 0x04 },
++	{ CCI_REG8(0x3004), 0x02 },
++	{ CCI_REG8(0x3005), 0x00 },
++	{ CCI_REG8(0x3006), 0x10 },
++	{ CCI_REG8(0x3007), 0x03 },
++	{ CCI_REG8(0x3008), 0x55 },
++	{ CCI_REG8(0x3039), 0x00 },
++	{ CCI_REG8(0x303a), 0x00 },
++	{ CCI_REG8(0x303b), 0x00 },
++	{ CCI_REG8(0x3009), 0x05 },
++	{ CCI_REG8(0x300a), 0x55 },
++	{ CCI_REG8(0x300b), 0x38 },
++	{ CCI_REG8(0x300c), 0x10 },
++	{ CCI_REG8(0x3012), 0x05 },
++	{ CCI_REG8(0x3013), 0x00 },
++	{ CCI_REG8(0x3014), 0x22 },
++	{ CCI_REG8(0x300e), 0x79 },
++	{ CCI_REG8(0x3010), 0x68 },
++	{ CCI_REG8(0x3019), 0x03 },
++	{ CCI_REG8(0x301a), 0x00 },
++	{ CCI_REG8(0x301b), 0x06 },
++	{ CCI_REG8(0x301c), 0x00 },
++	{ CCI_REG8(0x301d), 0x22 },
++	{ CCI_REG8(0x301e), 0x00 },
++	{ CCI_REG8(0x301f), 0x10 },
++	{ CCI_REG8(0x3020), 0x00 },
++	{ CCI_REG8(0x3021), 0x00 },
++	{ CCI_REG8(0x3022), 0x0a },
++	{ CCI_REG8(0x3023), 0x1e },
++	{ CCI_REG8(0x3024), 0x00 },
++	{ CCI_REG8(0x3025), 0x00 },
++	{ CCI_REG8(0x3026), 0x00 },
++	{ CCI_REG8(0x3027), 0x00 },
++	{ CCI_REG8(0x3028), 0x1a },
++	{ CCI_REG8(0x3015), 0x00 },
++	{ CCI_REG8(0x3016), 0x84 },
++	{ CCI_REG8(0x3017), 0x00 },
++	{ CCI_REG8(0x3018), 0xa0 },
++	{ CCI_REG8(0x302b), 0x10 },
++	{ CCI_REG8(0x302c), 0x0a },
++	{ CCI_REG8(0x302d), 0x06 },
++	{ CCI_REG8(0x302e), 0x05 },
++	{ CCI_REG8(0x302f), 0x0e },
++	{ CCI_REG8(0x3030), 0x2f },
++	{ CCI_REG8(0x3031), 0x08 },
++	{ CCI_REG8(0x3032), 0x05 },
++	{ CCI_REG8(0x3033), 0x09 },
++	{ CCI_REG8(0x3034), 0x05 },
++	{ CCI_REG8(0x3035), 0x00 },
++	{ CCI_REG8(0x3036), 0x00 },
++	{ CCI_REG8(0x3037), 0x00 },
++	{ CCI_REG8(0x3038), 0x00 },
++	{ CCI_REG8(0x3088), 0x06 },
++	{ CCI_REG8(0x308a), 0x08 },
++	{ CCI_REG8(0x308c), 0x05 },
++	{ CCI_REG8(0x308e), 0x07 },
++	{ CCI_REG8(0x3090), 0x06 },
++	{ CCI_REG8(0x3092), 0x08 },
++	{ CCI_REG8(0x3094), 0x05 },
++	{ CCI_REG8(0x3096), 0x21 },
++	{ CCI_REG8(0x3099), 0x0e },
++	{ CCI_REG8(0x3070), 0x10 },
++	{ CCI_REG8(0x3085), 0x11 },
++	{ CCI_REG8(0x3086), 0x01 },
++	{ CCI_REG8(0x3064), 0x00 },
++	{ CCI_REG8(0x3062), 0x08 },
++	{ CCI_REG8(0x3061), 0x11 },
++	{ CCI_REG8(0x307b), 0x20 },
++	{ CCI_REG8(0x3068), 0x00 },
++	{ CCI_REG8(0x3074), 0x00 },
++	{ CCI_REG8(0x307d), 0x00 },
++	{ CCI_REG8(0x3045), 0x01 },
++	{ CCI_REG8(0x3046), 0x05 },
++	{ CCI_REG8(0x3047), 0x78 },
++	{ CCI_REG8(0x307f), 0xb1 },
++	{ CCI_REG8(0x3098), 0x01 },
++	{ CCI_REG8(0x305c), 0xf6 },
++	{ CCI_REG8(0x306b), 0x10 },
++	{ CCI_REG8(0x3063), 0x27 },
++	{ CCI_REG8(0x3400), 0x01 },
++	{ CCI_REG8(0x3235), 0x49 },
++	{ CCI_REG8(0x3233), 0x00 },
++	{ CCI_REG8(0x3234), 0x00 },
++	{ CCI_REG8(0x3300), 0x0c },
++	{ CCI_REG8(0x3203), 0x45 },
++	{ CCI_REG8(0x3205), 0x4d },
++	{ CCI_REG8(0x320b), 0x40 },
++	{ CCI_REG8(0x320c), 0x06 },
++	{ CCI_REG8(0x320d), 0xc0 },
++	{ CCI_REG8(0x0136), 0x17 },
++	{ CCI_REG8(0x0137), 0xcd },
++	{ CCI_REG8(0x0301), 0x01 },
++	{ CCI_REG8(0x0303), 0x01 },
++	{ CCI_REG8(0x0305), 0x06 },
++	{ CCI_REG8(0x0306), 0x00 },
++	{ CCI_REG8(0x0307), 0xe2 },
++	{ CCI_REG8(0x3c1f), 0x00 },
++	{ CCI_REG8(0x0820), 0x03 },
++	{ CCI_REG8(0x0821), 0x80 },
++	{ CCI_REG8(0x3c1c), 0x58 },
++	{ CCI_REG8(0x0114), 0x01 },
++	{ CCI_REG8(0x0340), 0x07 },
++	{ CCI_REG8(0x0341), 0xe9 },
++	{ CCI_REG8(0x0342), 0x0b },
++	{ CCI_REG8(0x0343), 0x86 },
++	{ CCI_REG8(0x0344), 0x00 },
++	{ CCI_REG8(0x0345), 0x08 },
++	{ CCI_REG8(0x0346), 0x00 },
++	{ CCI_REG8(0x0347), 0x08 },
++	{ CCI_REG8(0x0348), 0x0a },
++	{ CCI_REG8(0x0349), 0x07 },
++	{ CCI_REG8(0x034a), 0x07 },
++	{ CCI_REG8(0x034b), 0x87 },
++	{ CCI_REG8(0x034c), 0x0a },
++	{ CCI_REG8(0x034d), 0x00 },
++	{ CCI_REG8(0x034e), 0x07 },
++	{ CCI_REG8(0x034f), 0x80 },
++	{ CCI_REG8(0x0900), 0x00 },
++	{ CCI_REG8(0x0901), 0x20 },
++	{ CCI_REG8(0x0381), 0x01 },
++	{ CCI_REG8(0x0383), 0x01 },
++	{ CCI_REG8(0x0385), 0x01 },
++	{ CCI_REG8(0x0387), 0x01 },
++	{ CCI_REG8(0x0204), 0x00 },
++	{ CCI_REG8(0x0205), 0x80 },
++	{ CCI_REG8(0x0202), 0x02 },
++	{ CCI_REG8(0x0203), 0x00 },
++	{ CCI_REG8(0x0200), 0x04 },
++	{ CCI_REG8(0x0201), 0x98 },
++	{ CCI_REG8(0x340b), 0x00 },
++	{ CCI_REG8(0x340c), 0x00 },
++	{ CCI_REG8(0x340d), 0x00 },
++	{ CCI_REG8(0x340e), 0x00 },
++	{ CCI_REG8(0x3401), 0x50 },
++	{ CCI_REG8(0x3402), 0x3c },
++	{ CCI_REG8(0x3403), 0x03 },
++	{ CCI_REG8(0x3404), 0x33 },
++	{ CCI_REG8(0x3405), 0x04 },
++	{ CCI_REG8(0x3406), 0x44 },
++	{ CCI_REG8(0x3458), 0x03 },
++	{ CCI_REG8(0x3459), 0x33 },
++	{ CCI_REG8(0x345a), 0x04 },
++	{ CCI_REG8(0x345b), 0x44 },
++	{ CCI_REG8(0x3400), 0x01 },
++};
++static const struct cci_reg_sequence s5k5e2_full[] = {
++	{ CCI_REG8(0x0340), 0x07 },
++	{ CCI_REG8(0x0341), 0xe9 },
++	{ CCI_REG8(0x0342), 0x0b },
++	{ CCI_REG8(0x0343), 0x86 },
++	{ CCI_REG8(0x0344), 0x00 },
++	{ CCI_REG8(0x0345), 0x08 },
++	{ CCI_REG8(0x0346), 0x00 },
++	{ CCI_REG8(0x0347), 0x08 },
++	{ CCI_REG8(0x0348), 0x0a },
++	{ CCI_REG8(0x0349), 0x07 },
++	{ CCI_REG8(0x034a), 0x07 },
++	{ CCI_REG8(0x034b), 0x87 },
++	{ CCI_REG8(0x034c), 0x0a },
++	{ CCI_REG8(0x034d), 0x00 },
++	{ CCI_REG8(0x034e), 0x07 },
++	{ CCI_REG8(0x034f), 0x80 },
++	{ CCI_REG8(0x0900), 0x00 },
++	{ CCI_REG8(0x0901), 0x20 },
++	{ CCI_REG8(0x0381), 0x01 },
++	{ CCI_REG8(0x0383), 0x01 },
++	{ CCI_REG8(0x0385), 0x01 },
++	{ CCI_REG8(0x0387), 0x01 },
++};
++static const struct cci_reg_sequence s5k5e2_binned[] = {
++	{ CCI_REG8(0x0340), 0x03 },
++	{ CCI_REG8(0x0341), 0xf4 },
++	{ CCI_REG8(0x0342), 0x0b },
++	{ CCI_REG8(0x0343), 0x86 },
++	{ CCI_REG8(0x0344), 0x00 },
++	{ CCI_REG8(0x0345), 0x08 },
++	{ CCI_REG8(0x0346), 0x00 },
++	{ CCI_REG8(0x0347), 0x08 },
++	{ CCI_REG8(0x0348), 0x0a },
++	{ CCI_REG8(0x0349), 0x07 },
++	{ CCI_REG8(0x034a), 0x07 },
++	{ CCI_REG8(0x034b), 0x87 },
++	{ CCI_REG8(0x034c), 0x05 },
++	{ CCI_REG8(0x034d), 0x00 },
++	{ CCI_REG8(0x034e), 0x03 },
++	{ CCI_REG8(0x034f), 0xc0 },
++	{ CCI_REG8(0x0900), 0x01 },
++	{ CCI_REG8(0x0901), 0x22 },
++	{ CCI_REG8(0x0381), 0x01 },
++	{ CCI_REG8(0x0383), 0x01 },
++	{ CCI_REG8(0x0385), 0x01 },
++	{ CCI_REG8(0x0387), 0x03 },
++};
++static const struct s5k5e2_mode s5k5e2_supported_modes[] = {
++{ .width=2560, .height=1920, .hts=2950, .vts=2025, .exposure=256, .reg_list={ .regs=s5k5e2_full, .num_regs=ARRAY_SIZE(s5k5e2_full) } },
++{ .width=1280, .height=960, .hts=2950, .vts=1012, .exposure=256, .reg_list={ .regs=s5k5e2_binned, .num_regs=ARRAY_SIZE(s5k5e2_binned) } },
++};
++
++static int s5k5e2_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct s5k5e2 *s5k5e2 = container_of(ctrl->handler, struct s5k5e2,
++					     ctrl_handler);
++	const struct s5k5e2_mode *mode = s5k5e2->mode;
++	s64 exposure_max;
++	int ret;
++
++	/* Propagate change of current control to all related controls */
++	switch (ctrl->id) {
++	case V4L2_CID_HFLIP:
++	case V4L2_CID_VFLIP:
++		/* The orientation settings are applied along with streaming */
++		return 0;
++	case V4L2_CID_VBLANK:
++		/* Update max exposure while meeting expected vblanking */
++		exposure_max = mode->height + ctrl->val - S5K5E2_EXPOSURE_MARGIN;
++		__v4l2_ctrl_modify_range(s5k5e2->exposure,
++					 s5k5e2->exposure->minimum,
++					 exposure_max,
++					 s5k5e2->exposure->step,
++					 s5k5e2->exposure->default_value);
++		break;
++	}
++
++	/* V4L2 controls are applied, when sensor is powered up for streaming */
++	if (!pm_runtime_get_if_active(s5k5e2->dev))
++		return 0;
++
++	switch (ctrl->id) {
++	case V4L2_CID_ANALOGUE_GAIN:
++		ret = cci_write(s5k5e2->regmap, S5K5E2_REG_AGAIN,
++				ctrl->val << S5K5E2_AGAIN_SHIFT, NULL);
++		break;
++	case V4L2_CID_EXPOSURE:
++		ret = cci_write(s5k5e2->regmap, S5K5E2_REG_EXPOSURE,
++				ctrl->val, NULL);
++		break;
++	case V4L2_CID_VBLANK:
++		ret = cci_write(s5k5e2->regmap, S5K5E2_REG_VTS,
++				ctrl->val + mode->height, NULL);
++		break;
++	case V4L2_CID_TEST_PATTERN:
++		ret = cci_write(s5k5e2->regmap, S5K5E2_REG_TEST_PATTERN,
++				ctrl->val, NULL);
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++
++	pm_runtime_put(s5k5e2->dev);
++
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops s5k5e2_ctrl_ops = {
++	.s_ctrl = s5k5e2_set_ctrl,
++};
++
++static inline u64 s5k5e2_freq_to_pixel_rate(const u64 freq)
++{
++	return div_u64(freq * 2 * S5K5E2_DATA_LANES, 10);
++}
++
++static int s5k5e2_init_controls(struct s5k5e2 *s5k5e2)
++{
++	struct v4l2_ctrl_handler *ctrl_hdlr = &s5k5e2->ctrl_handler;
++	const struct s5k5e2_mode *mode = s5k5e2->mode;
++	s64 pixel_rate, hblank, vblank, exposure_max;
++	struct v4l2_fwnode_device_properties props;
++	int ret;
++
++	v4l2_ctrl_handler_init(ctrl_hdlr, 9);
++
++	s5k5e2->link_freq = v4l2_ctrl_new_int_menu(ctrl_hdlr, &s5k5e2_ctrl_ops,
++					V4L2_CID_LINK_FREQ,
++					ARRAY_SIZE(s5k5e2_link_freq_menu) - 1,
++					0, s5k5e2_link_freq_menu);
++	if (s5k5e2->link_freq)
++		s5k5e2->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	pixel_rate = s5k5e2_freq_to_pixel_rate(s5k5e2_link_freq_menu[0]);
++	s5k5e2->pixel_rate = v4l2_ctrl_new_std(ctrl_hdlr, &s5k5e2_ctrl_ops,
++					       V4L2_CID_PIXEL_RATE,
++					       0, pixel_rate, 1, pixel_rate);
++
++	hblank = mode->hts - mode->width;
++	s5k5e2->hblank = v4l2_ctrl_new_std(ctrl_hdlr, &s5k5e2_ctrl_ops,
++					   V4L2_CID_HBLANK, hblank,
++					   hblank, 1, hblank);
++	if (s5k5e2->hblank)
++		s5k5e2->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	vblank = mode->vts - mode->height;
++	s5k5e2->vblank = v4l2_ctrl_new_std(ctrl_hdlr, &s5k5e2_ctrl_ops,
++					   V4L2_CID_VBLANK, vblank,
++					   S5K5E2_VTS_MAX - mode->height, 1,
++					   vblank);
++
++	v4l2_ctrl_new_std(ctrl_hdlr, &s5k5e2_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
++			  S5K5E2_AGAIN_MIN, S5K5E2_AGAIN_MAX,
++			  S5K5E2_AGAIN_STEP, S5K5E2_AGAIN_DEFAULT);
++
++	exposure_max = mode->vts - S5K5E2_EXPOSURE_MARGIN;
++	s5k5e2->exposure = v4l2_ctrl_new_std(ctrl_hdlr, &s5k5e2_ctrl_ops,
++					     V4L2_CID_EXPOSURE,
++					     S5K5E2_EXPOSURE_MIN,
++					     exposure_max,
++					     S5K5E2_EXPOSURE_STEP,
++					     mode->exposure);
++
++	v4l2_ctrl_new_std_menu_items(ctrl_hdlr, &s5k5e2_ctrl_ops,
++				     V4L2_CID_TEST_PATTERN,
++				     ARRAY_SIZE(s5k5e2_test_pattern_menu) - 1,
++				     0, 0, s5k5e2_test_pattern_menu);
++
++	s5k5e2->hflip = v4l2_ctrl_new_std(ctrl_hdlr, &s5k5e2_ctrl_ops,
++					  V4L2_CID_HFLIP, 0, 1, 1, 0);
++	if (s5k5e2->hflip)
++		s5k5e2->hflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
++
++	s5k5e2->vflip = v4l2_ctrl_new_std(ctrl_hdlr, &s5k5e2_ctrl_ops,
++					  V4L2_CID_VFLIP, 0, 1, 1, 0);
++	if (s5k5e2->vflip)
++		s5k5e2->vflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
++
++	ret = v4l2_fwnode_device_parse(s5k5e2->dev, &props);
++	if (ret)
++		goto error_free_hdlr;
++
++	ret = v4l2_ctrl_new_fwnode_properties(ctrl_hdlr, &s5k5e2_ctrl_ops,
++					      &props);
++	if (ret)
++		goto error_free_hdlr;
++
++	s5k5e2->sd.ctrl_handler = ctrl_hdlr;
++
++	return 0;
++
++error_free_hdlr:
++	v4l2_ctrl_handler_free(ctrl_hdlr);
++
++	return ret;
++}
++
++static int s5k5e2_enable_streams(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state, u32 pad,
++				 u64 streams_mask)
++{
++	struct s5k5e2 *s5k5e2 = to_s5k5e2(sd);
++	const struct s5k5e2_reg_list *reg_list = &s5k5e2->mode->reg_list;
++	int ret;
++
++	ret = pm_runtime_resume_and_get(s5k5e2->dev);
++	if (ret)
++		return ret;
++
++	/* Sensor init settings */
++	cci_multi_reg_write(s5k5e2->regmap, s5k5e2_stock_init,
++			    ARRAY_SIZE(s5k5e2_stock_init), &ret);
++	if (ret)
++		goto error;
++	/* Stock init descriptor requests 10 ms settling. */
++	msleep(10);
++	cci_multi_reg_write(s5k5e2->regmap, reg_list->regs,
++			    reg_list->num_regs, &ret);
++	if (ret)
++		goto error;
++
++	/* Stock mode descriptor requests 10 ms settling. */
++	msleep(10);
++	ret = __v4l2_ctrl_handler_setup(s5k5e2->sd.ctrl_handler);
++	if (ret)
++		goto error;
++
++	cci_write(s5k5e2->regmap, CCI_REG8(0x0101),
++                  (s5k5e2->vflip->val ? 2 : 0) |
++                  (s5k5e2->hflip->val ? 1 : 0), &ret);
++        cci_write(s5k5e2->regmap, S5K5E2_REG_CTRL_MODE, 1, &ret);
++	if (ret)
++		goto error;
++
++	return 0;
++
++error:
++	dev_err(s5k5e2->dev, "failed to start streaming: %d\n", ret);
++	pm_runtime_put_autosuspend(s5k5e2->dev);
++
++	return ret;
++}
++
++static int s5k5e2_disable_streams(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state, u32 pad,
++				  u64 streams_mask)
++{
++	struct s5k5e2 *s5k5e2 = to_s5k5e2(sd);
++	int ret;
++
++	ret = cci_write(s5k5e2->regmap, S5K5E2_REG_CTRL_MODE, 0, NULL);
++	if (ret)
++		dev_err(s5k5e2->dev, "failed to stop streaming: %d\n", ret);
++
++	pm_runtime_put_autosuspend(s5k5e2->dev);
++
++	return ret;
++}
++
++static u32 s5k5e2_get_format_code(struct s5k5e2 *s5k5e2)
++{
++	unsigned int i;
++
++	i = (s5k5e2->vflip->val ? 2 : 0) | (s5k5e2->hflip->val ? 1 : 0);
++
++	return s5k5e2_mbus_formats[i];
++}
++
++static void s5k5e2_update_pad_format(struct s5k5e2 *s5k5e2,
++				     const struct s5k5e2_mode *mode,
++				     struct v4l2_mbus_framefmt *fmt)
++{
++	fmt->code = s5k5e2_get_format_code(s5k5e2);
++	fmt->width = mode->width;
++	fmt->height = mode->height;
++	fmt->field = V4L2_FIELD_NONE;
++	fmt->colorspace = V4L2_COLORSPACE_SRGB;
++	fmt->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
++	fmt->quantization = V4L2_QUANTIZATION_FULL_RANGE;
++	fmt->xfer_func = V4L2_XFER_FUNC_NONE;
++}
++
++static int s5k5e2_set_pad_format(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_format *fmt)
++{
++	struct s5k5e2 *s5k5e2 = to_s5k5e2(sd);
++	s64 hblank, vblank, exposure_max;
++	const struct s5k5e2_mode *mode;
++
++	mode = v4l2_find_nearest_size(s5k5e2_supported_modes,
++				      ARRAY_SIZE(s5k5e2_supported_modes),
++				      width, height,
++				      fmt->format.width, fmt->format.height);
++
++	s5k5e2_update_pad_format(s5k5e2, mode, &fmt->format);
++
++	/* Format code could be updated with respect to flip controls */
++	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY || s5k5e2->mode == mode)
++		goto set_format;
++
++	s5k5e2->mode = mode;
++
++	/* Update limits and set FPS and exposure to default values */
++	hblank = mode->hts - mode->width;
++	__v4l2_ctrl_modify_range(s5k5e2->hblank, hblank, hblank, 1, hblank);
++
++	vblank = mode->vts - mode->height;
++	__v4l2_ctrl_modify_range(s5k5e2->vblank, vblank,
++				 S5K5E2_VTS_MAX - mode->height, 1, vblank);
++	__v4l2_ctrl_s_ctrl(s5k5e2->vblank, vblank);
++
++	exposure_max = mode->vts - S5K5E2_EXPOSURE_MARGIN;
++	__v4l2_ctrl_modify_range(s5k5e2->exposure, S5K5E2_EXPOSURE_MIN,
++				 exposure_max, S5K5E2_EXPOSURE_STEP,
++				 mode->exposure);
++	__v4l2_ctrl_s_ctrl(s5k5e2->exposure, mode->exposure);
++
++	if (s5k5e2->sd.ctrl_handler->error)
++		return s5k5e2->sd.ctrl_handler->error;
++
++	s5k5e2->mode = mode;
++
++set_format:
++	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
++
++	return 0;
++}
++
++static int s5k5e2_enum_mbus_code(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *sd_state,
++				 struct v4l2_subdev_mbus_code_enum *code)
++{
++	struct s5k5e2 *s5k5e2 = to_s5k5e2(sd);
++
++	/* Media bus code index is constant, but code formats are not */
++	if (code->index > 0)
++		return -EINVAL;
++
++	code->code = s5k5e2_get_format_code(s5k5e2);
++
++	return 0;
++}
++
++static int s5k5e2_enum_frame_size(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *sd_state,
++				  struct v4l2_subdev_frame_size_enum *fse)
++{
++	struct s5k5e2 *s5k5e2 = to_s5k5e2(sd);
++
++	if (fse->index >= ARRAY_SIZE(s5k5e2_supported_modes))
++		return -EINVAL;
++
++	if (fse->code != s5k5e2_get_format_code(s5k5e2))
++		return -EINVAL;
++
++	fse->min_width = s5k5e2_supported_modes[fse->index].width;
++	fse->max_width = fse->min_width;
++	fse->min_height = s5k5e2_supported_modes[fse->index].height;
++	fse->max_height = fse->min_height;
++
++	return 0;
++}
++
++static int s5k5e2_get_selection(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *sd_state,
++				struct v4l2_subdev_selection *sel)
++{
++	struct s5k5e2 *s5k5e2 = to_s5k5e2(sd);
++
++	if (sel->which != V4L2_SUBDEV_FORMAT_ACTIVE)
++		return -EINVAL;
++
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++		sel->r.left = 0;
++		sel->r.top = 0;
++		sel->r.width = s5k5e2->mode->width;
++		sel->r.height = s5k5e2->mode->height;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++static int s5k5e2_init_state(struct v4l2_subdev *sd,
++			     struct v4l2_subdev_state *state)
++{
++	struct s5k5e2 *s5k5e2 = to_s5k5e2(sd);
++	struct v4l2_subdev_format fmt = {
++		.which = V4L2_SUBDEV_FORMAT_TRY,
++		.pad = 0,
++		.format = {
++			/* Media bus code depends on current flip controls */
++			.width = s5k5e2->mode->width,
++			.height = s5k5e2->mode->height,
++		},
++	};
++
++	s5k5e2_set_pad_format(sd, state, &fmt);
++
++	return 0;
++}
++
++static const struct v4l2_subdev_video_ops s5k5e2_video_ops = {
++	.s_stream = v4l2_subdev_s_stream_helper,
++};
++
++static const struct v4l2_subdev_pad_ops s5k5e2_pad_ops = {
++	.set_fmt = s5k5e2_set_pad_format,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.get_selection = s5k5e2_get_selection,
++	.enum_mbus_code = s5k5e2_enum_mbus_code,
++	.enum_frame_size = s5k5e2_enum_frame_size,
++	.enable_streams = s5k5e2_enable_streams,
++	.disable_streams = s5k5e2_disable_streams,
++};
++
++static const struct v4l2_subdev_ops s5k5e2_subdev_ops = {
++	.video = &s5k5e2_video_ops,
++	.pad = &s5k5e2_pad_ops,
++};
++
++static const struct v4l2_subdev_internal_ops s5k5e2_internal_ops = {
++	.init_state = s5k5e2_init_state,
++};
++
++static const struct media_entity_operations s5k5e2_subdev_entity_ops = {
++	.link_validate = v4l2_subdev_link_validate,
++};
++
++static int s5k5e2_identify_sensor(struct s5k5e2 *s5k5e2)
++{
++	u64 val;
++	int ret;
++
++	ret = cci_read(s5k5e2->regmap, S5K5E2_REG_CHIP_ID, &val, NULL);
++	if (ret) {
++		dev_err(s5k5e2->dev, "failed to read chip id: %d\n", ret);
++		return ret;
++	}
++
++	if (val != S5K5E2_CHIP_ID) {
++		dev_err(s5k5e2->dev, "chip id mismatch: %x!=%llx\n",
++			S5K5E2_CHIP_ID, val);
++		return -ENODEV;
++	}
++
++	return 0;
++}
++
++static int s5k5e2_check_hwcfg(struct s5k5e2 *s5k5e2)
++{
++	struct fwnode_handle *fwnode = dev_fwnode(s5k5e2->dev), *ep;
++	struct v4l2_fwnode_endpoint bus_cfg = {
++		.bus = {
++			.mipi_csi2 = {
++				.num_data_lanes = S5K5E2_DATA_LANES,
++			},
++		},
++		.bus_type = V4L2_MBUS_CSI2_DPHY,
++	};
++	unsigned long freq_bitmap;
++	int ret;
++
++	if (!fwnode)
++		return -ENODEV;
++
++	ep = fwnode_graph_get_next_endpoint(fwnode, NULL);
++	if (!ep)
++		return -EINVAL;
++
++	ret = v4l2_fwnode_endpoint_alloc_parse(ep, &bus_cfg);
++	fwnode_handle_put(ep);
++	if (ret)
++		return ret;
++
++	if (bus_cfg.bus.mipi_csi2.num_data_lanes != S5K5E2_DATA_LANES) {
++		dev_err(s5k5e2->dev, "Invalid number of data lanes: %u\n",
++			bus_cfg.bus.mipi_csi2.num_data_lanes);
++		ret = -EINVAL;
++		goto endpoint_free;
++	}
++
++	ret = v4l2_link_freq_to_bitmap(s5k5e2->dev, bus_cfg.link_frequencies,
++				       bus_cfg.nr_of_link_frequencies,
++				       s5k5e2_link_freq_menu,
++				       ARRAY_SIZE(s5k5e2_link_freq_menu),
++				       &freq_bitmap);
++
++endpoint_free:
++	v4l2_fwnode_endpoint_free(&bus_cfg);
++
++	return ret;
++}
++
++static int s5k5e2_power_on(struct device *dev)
++{
++    struct s5k5e2 *sensor = to_s5k5e2(dev_get_drvdata(dev));
++    int ret;
++    gpiod_set_value_cansleep(sensor->digital_gpio, 1);
++    usleep_range(1000, 1500);
++    ret = regulator_enable(sensor->supplies[2].consumer);
++    if (ret)
++        goto digital_off;
++    usleep_range(1000, 1500);
++    ret = regulator_enable(sensor->supplies[0].consumer);
++    if (ret) {
++        regulator_disable(sensor->supplies[2].consumer);
++        goto digital_off;
++    }
++    usleep_range(1000, 1500);
++    ret = regulator_enable(sensor->supplies[1].consumer);
++    if (ret) {
++        regulator_disable(sensor->supplies[0].consumer);
++        regulator_disable(sensor->supplies[2].consumer);
++        goto digital_off;
++    }
++    usleep_range(1000, 1500);
++    ret = clk_prepare_enable(sensor->mclk);
++    if (!ret) {
++        unsigned long rate = clk_get_rate(sensor->mclk);
++        dev_info(dev, "front MCLK running at %lu Hz\n", rate);
++        if (rate == 24000000 || (rate >= 23800000 && rate <= 23900000)) {
++            usleep_range(2000, 2500);
++            gpiod_set_value_cansleep(sensor->reset_gpio, 0);
++            msleep(30);
++            return 0;
++        }
++        ret = -EINVAL;
++        clk_disable_unprepare(sensor->mclk);
++    }
++    gpiod_set_value_cansleep(sensor->reset_gpio, 1);
++    regulator_bulk_disable(S5K5E2_NUM_SUPPLIES, sensor->supplies);
++digital_off:
++    gpiod_set_value_cansleep(sensor->digital_gpio, 0);
++    return ret;
++}
++
++static int s5k5e2_power_off(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct s5k5e2 *s5k5e2 = to_s5k5e2(sd);
++
++	gpiod_set_value_cansleep(s5k5e2->reset_gpio, 1);
++	usleep_range(1000, 1500);
++
++	clk_disable_unprepare(s5k5e2->mclk);
++
++	gpiod_set_value_cansleep(s5k5e2->digital_gpio, 0);
++	usleep_range(1000, 1500);
++	usleep_range(1000, 1500);
++
++	regulator_bulk_disable(S5K5E2_NUM_SUPPLIES, s5k5e2->supplies);
++
++	return 0;
++}
++
++static int s5k5e2_probe(struct i2c_client *client)
++{
++	struct s5k5e2 *s5k5e2;
++	unsigned int i;
++	int ret;
++
++	s5k5e2 = devm_kzalloc(&client->dev, sizeof(*s5k5e2), GFP_KERNEL);
++	if (!s5k5e2)
++		return -ENOMEM;
++
++	s5k5e2->dev = &client->dev;
++	v4l2_i2c_subdev_init(&s5k5e2->sd, client, &s5k5e2_subdev_ops);
++
++	s5k5e2->regmap = devm_cci_regmap_init_i2c(client, 16);
++	if (IS_ERR(s5k5e2->regmap))
++		return dev_err_probe(s5k5e2->dev, PTR_ERR(s5k5e2->regmap),
++				     "failed to init CCI\n");
++
++	s5k5e2->mclk = devm_v4l2_sensor_clk_get(s5k5e2->dev, NULL);
++	if (IS_ERR(s5k5e2->mclk))
++		return dev_err_probe(s5k5e2->dev, PTR_ERR(s5k5e2->mclk),
++				     "failed to get MCLK clock\n");
++
++	ret = clk_set_rate(s5k5e2->mclk, 23880000);
++	if (ret)
++		return dev_err_probe(s5k5e2->dev, ret, "failed to set MCLK rate\n");
++
++	ret = s5k5e2_check_hwcfg(s5k5e2);
++	if (ret)
++		return dev_err_probe(s5k5e2->dev, ret,
++				     "failed to check HW configuration\n");
++
++
++	s5k5e2->digital_gpio = devm_gpiod_get(s5k5e2->dev, "digital-enable",
++					     GPIOD_OUT_LOW);
++	if (IS_ERR(s5k5e2->digital_gpio))
++		return dev_err_probe(s5k5e2->dev, PTR_ERR(s5k5e2->digital_gpio),
++				     "failed to get digital enable gpio\n");
++
++	s5k5e2->reset_gpio = devm_gpiod_get_optional(s5k5e2->dev, "reset",
++						     GPIOD_OUT_HIGH);
++	if (IS_ERR(s5k5e2->reset_gpio))
++		return dev_err_probe(s5k5e2->dev, PTR_ERR(s5k5e2->reset_gpio),
++				     "cannot get reset GPIO\n");
++
++	for (i = 0; i < S5K5E2_NUM_SUPPLIES; i++)
++		s5k5e2->supplies[i].supply = s5k5e2_supply_names[i];
++
++	ret = devm_regulator_bulk_get(s5k5e2->dev, S5K5E2_NUM_SUPPLIES,
++				      s5k5e2->supplies);
++	if (ret)
++		return dev_err_probe(s5k5e2->dev, ret,
++				     "failed to get supply regulators\n");
++
++	/* The sensor must be powered on to read the CHIP_ID register */
++	ret = s5k5e2_power_on(s5k5e2->dev);
++	if (ret)
++		return ret;
++
++	ret = s5k5e2_identify_sensor(s5k5e2);
++	if (ret) {
++		dev_err_probe(s5k5e2->dev, ret, "failed to find sensor\n");
++		goto power_off;
++	}
++
++	s5k5e2->mode = &s5k5e2_supported_modes[0];
++	ret = s5k5e2_init_controls(s5k5e2);
++	if (ret) {
++		dev_err_probe(s5k5e2->dev, ret, "failed to init controls\n");
++		goto power_off;
++	}
++
++	s5k5e2->sd.state_lock = s5k5e2->ctrl_handler.lock;
++	s5k5e2->sd.internal_ops = &s5k5e2_internal_ops;
++	s5k5e2->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	s5k5e2->sd.entity.ops = &s5k5e2_subdev_entity_ops;
++	s5k5e2->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
++	s5k5e2->pad.flags = MEDIA_PAD_FL_SOURCE;
++
++	ret = media_entity_pads_init(&s5k5e2->sd.entity, 1, &s5k5e2->pad);
++	if (ret) {
++		dev_err_probe(s5k5e2->dev, ret,
++			      "failed to init media entity pads\n");
++		goto v4l2_ctrl_handler_free;
++	}
++
++	ret = v4l2_subdev_init_finalize(&s5k5e2->sd);
++	if (ret < 0) {
++		dev_err_probe(s5k5e2->dev, ret,
++			      "failed to init media entity pads\n");
++		goto media_entity_cleanup;
++	}
++
++	pm_runtime_set_active(s5k5e2->dev);
++	pm_runtime_enable(s5k5e2->dev);
++
++	ret = v4l2_async_register_subdev_sensor(&s5k5e2->sd);
++	if (ret < 0) {
++		dev_err_probe(s5k5e2->dev, ret,
++			      "failed to register V4L2 subdev\n");
++		goto subdev_cleanup;
++	}
++
++	pm_runtime_set_autosuspend_delay(s5k5e2->dev, 1000);
++	pm_runtime_use_autosuspend(s5k5e2->dev);
++	pm_runtime_idle(s5k5e2->dev);
++
++	return 0;
++
++subdev_cleanup:
++	v4l2_subdev_cleanup(&s5k5e2->sd);
++	pm_runtime_disable(s5k5e2->dev);
++	pm_runtime_set_suspended(s5k5e2->dev);
++
++media_entity_cleanup:
++	media_entity_cleanup(&s5k5e2->sd.entity);
++
++v4l2_ctrl_handler_free:
++	v4l2_ctrl_handler_free(s5k5e2->sd.ctrl_handler);
++
++power_off:
++	s5k5e2_power_off(s5k5e2->dev);
++
++	return ret;
++}
++
++static void s5k5e2_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct s5k5e2 *s5k5e2 = to_s5k5e2(sd);
++
++	v4l2_async_unregister_subdev(sd);
++	v4l2_subdev_cleanup(sd);
++	media_entity_cleanup(&sd->entity);
++	v4l2_ctrl_handler_free(sd->ctrl_handler);
++	pm_runtime_disable(s5k5e2->dev);
++
++	if (!pm_runtime_status_suspended(s5k5e2->dev)) {
++		s5k5e2_power_off(s5k5e2->dev);
++		pm_runtime_set_suspended(s5k5e2->dev);
++	}
++}
++
++static const struct dev_pm_ops s5k5e2_pm_ops = {
++	SET_RUNTIME_PM_OPS(s5k5e2_power_off, s5k5e2_power_on, NULL)
++};
++
++static const struct of_device_id s5k5e2_of_match[] = {
++	{ .compatible = "samsung,s5k5e2" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, s5k5e2_of_match);
++
++static struct i2c_driver s5k5e2_i2c_driver = {
++	.driver = {
++		.name = "s5k5e2",
++		.pm = &s5k5e2_pm_ops,
++		.of_match_table = s5k5e2_of_match,
++	},
++	.probe = s5k5e2_probe,
++	.remove = s5k5e2_remove,
++};
++
++module_i2c_driver(s5k5e2_i2c_driver);
++
++MODULE_AUTHOR("Vladimir Zapolskiy <vladimir.zapolskiy@linaro.org>");
++MODULE_DESCRIPTION("Samsung S5K5E2 image sensor driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platform/qcom/camss/camss-vfe.c
+index 5baf0e3d4..628fbaba0 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -977,6 +977,10 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
+ 								   l->nformats,
+ 								   l->fmt[MSM_VFE_PAD_SINK].code);
+ 					tmp = pixel_clock[j] * bpp / 64;
++                    /* Osprey full RAW overflows the WM at the computed ~80MHz. */
++                    if (vfe->camss->res->version == CAMSS_8x16 &&
++                        pixel_clock[j] && l->fmt[MSM_VFE_PAD_SINK].width >= 1920)
++                        tmp = max_t(u32, tmp, 160000000);
+ 				}
+ 
+ 				if (min_rate < tmp)
+@@ -1058,6 +1062,10 @@ static int vfe_check_clock_rates(struct vfe_device *vfe)
+ 								   l->nformats,
+ 								   l->fmt[MSM_VFE_PAD_SINK].code);
+ 					tmp = pixel_clock[j] * bpp / 64;
++                    /* Osprey full RAW overflows the WM at the computed ~80MHz. */
++                    if (vfe->camss->res->version == CAMSS_8x16 &&
++                        pixel_clock[j] && l->fmt[MSM_VFE_PAD_SINK].width >= 1920)
++                        tmp = max_t(u32, tmp, 160000000);
+ 				}
+ 
+ 				if (min_rate < tmp)
+diff --git a/drivers/phy/qualcomm/phy-qcom-usb-hs.c b/drivers/phy/qualcomm/phy-qcom-usb-hs.c
+index 98a18987f..5f8ffee1e 100644
+--- a/drivers/phy/qualcomm/phy-qcom-usb-hs.c
++++ b/drivers/phy/qualcomm/phy-qcom-usb-hs.c
+@@ -128,10 +128,16 @@ static int qcom_usb_hs_phy_power_on(struct phy *phy)
+ 	if (ret)
+ 		goto err_1p8;
+ 
+-	ret = regulator_set_voltage_triplet(uphy->v3p3, 3050000, 3300000,
+-					    3300000);
+-	if (ret)
+-		goto err_3p3;
++	/* Fixed supplies, such as osprey L13 at 3.075 V, cannot change
++	 * voltage. Keep an existing voltage within the PHY's valid range.
++	 */
++	ret = regulator_get_voltage(uphy->v3p3);
++	if (ret < 3050000 || ret > 3300000) {
++		ret = regulator_set_voltage_triplet(uphy->v3p3, 3050000, 3300000,
++						    3300000);
++		if (ret)
++			goto err_3p3;
++	}
+ 
+ 	ret = regulator_set_load(uphy->v3p3, 50000);
+ 	if (ret < 0)
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index 2c22e3b50..d4cf6e05b 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -1144,4 +1144,10 @@ config FUEL_GAUGE_MM8013
+ 	  the state of charge, temperature, cycle count, actual and design
+ 	  capacity, etc.
+ 
++config CHARGER_FAN54046_MONITOR
++	tristate "FAN54046/FAN54053 read-only status monitor"
++	depends on I2C
++	help
++	  Report USB availability and charging state without changing regulation.
++
+ endif # POWER_SUPPLY
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index 5b899aa7e..19115ecbc 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -131,3 +131,5 @@ obj-$(CONFIG_CHARGER_SURFACE)	+= surface_charger.o
+ obj-$(CONFIG_BATTERY_UG3105)	+= ug3105_battery.o
+ obj-$(CONFIG_CHARGER_QCOM_SMB2)	+= qcom_smbx.o
+ obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
++
++obj-$(CONFIG_CHARGER_FAN54046_MONITOR) += fan54046-monitor.o
+diff --git a/drivers/power/supply/fan54046-monitor.c b/drivers/power/supply/fan54046-monitor.c
+new file mode 100644
+index 000000000..a9a33923d
+--- /dev/null
++++ b/drivers/power/supply/fan54046-monitor.c
+@@ -0,0 +1,208 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* FAN5404x monitoring and optional Motorola 3.10 charging-control port. */
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/power_supply.h>
++#include <linux/workqueue.h>
++#include <linux/mutex.h>
++#include <linux/pm_wakeup.h>
++
++static bool control_charging;
++module_param(control_charging, bool, 0444);
++MODULE_PARM_DESC(control_charging, "Enable Motorola charging control for osprey FAN54053");
++
++struct fan5404x_chg {
++ struct i2c_client *client;
++ struct device *dev;
++ struct mutex read_write_lock;
++ int ic_info_pn, max_rate_cap, ext_temp_volt_mv, voreg_mv;
++ bool factory_mode, chg_enabled, charging, demo_mode;
++ bool batt_cool, batt_warm, batt_cold, batt_hot;
++ bool ext_high_temp, chg_done_batt_full;
++};
++#include "fan5404x-motorola.inc"
++
++struct fan_monitor {
++ struct i2c_client *client;
++ struct power_supply *psy;
++ struct delayed_work work;
++ int last_online, last_status;
++ struct fan5404x_chg charge;
++ bool configured, awake;
++};
++
++/* The legacy ADC/health notifier is replaced by MAX17050 properties.
++ * Keep the Motorola osprey thresholds: cold -20 C, cool 0 C,
++ * warm 45 C, hot 60 C; warm/cool voltage 4.20 V, normal 4.35 V
++ * (the original helper rounds normal voltage down to 4.34 V).
++ */
++static int fan_control(struct fan_monitor *fan, int online)
++{
++ struct fan5404x_chg *chip = &fan->charge;
++ struct power_supply *battery;
++ union power_supply_propval present, temp, voltage;
++ int ret, control;
++ if (!control_charging) return 0;
++ if (!online) {
++  fan->configured = false;
++  fan5404x_temp_charging(chip, 0);
++  if (fan->awake) { pm_relax(chip->dev); fan->awake = false; }
++  return 0;
++ }
++ /* Keep temperature checks running until a proper ADC wakeup IRQ port exists. */
++ if (!fan->awake) { pm_stay_awake(chip->dev); fan->awake = true; }
++ battery = power_supply_get_by_name("max170xx_battery");
++ if (!battery) return fan5404x_temp_charging(chip, 0);
++ ret = power_supply_get_property(battery, POWER_SUPPLY_PROP_PRESENT, &present);
++ if (!ret) ret = power_supply_get_property(battery, POWER_SUPPLY_PROP_TEMP, &temp);
++ if (!ret) ret = power_supply_get_property(battery, POWER_SUPPLY_PROP_VOLTAGE_NOW, &voltage);
++ power_supply_put(battery);
++ if (ret || !present.intval) {
++  fan5404x_temp_charging(chip, 0);
++  return ret ? ret : -ENODEV;
++ }
++ chip->batt_cold = temp.intval <= -200;
++ chip->batt_hot = temp.intval >= 600;
++ chip->batt_cool = !chip->batt_cold && temp.intval <= 0;
++ chip->batt_warm = !chip->batt_hot && temp.intval >= 450;
++ chip->ext_high_temp = (chip->batt_cool || chip->batt_warm) &&
++                       voltage.intval > chip->ext_temp_volt_mv * 1000;
++ if (chip->batt_cold || chip->batt_hot || chip->ext_high_temp)
++  return fan5404x_temp_charging(chip, 0);
++ control = i2c_smbus_read_byte_data(fan->client, REG_CONTROL1);
++ if (control < 0) return control;
++ if (control & CONTROL1_OPA_MODE) return -EBUSY;
++ if (!fan->configured) {
++  /* Same sequence as Motorola start_charging(), with USB capped at 500 mA. */
++  ret = fan5404x_temp_charging(chip, 0);
++  if (!ret) ret = fan5404x_masked_write(chip, REG_CONTROL0, CONTROL0_TMR_RST, CONTROL0_TMR_RST);
++  if (!ret) ret = fan5404x_set_ibuslim(chip, 500);
++  if (!ret) ret = fan5404x_set_iocharge(chip, 1450);
++  if (!ret) ret = fan5404x_masked_write(chip, REG_VBUS_CONTROL, VBUS_IO_LEVEL, 0);
++  if (!ret) ret = fan5404x_set_oreg(chip, (chip->batt_cool || chip->batt_warm) ? chip->ext_temp_volt_mv : chip->voreg_mv);
++  if (!ret) ret = fan5404x_hw_init(chip);
++  /* Mainline lacks Motorola's TAPER_REACHED property; use hardware termination. */
++  if (!ret) ret = fan5404x_masked_write(chip, REG_CONTROL1, CONTROL1_TE, CONTROL1_TE);
++  if (ret) { fan5404x_temp_charging(chip, 0); return ret; }
++  fan->configured = true;
++  dev_info(chip->dev, "Motorola charging initialized: USB 500 mA, target %d mV\n", chip->voreg_mv);
++ }
++ fan5404x_set_chrg_path_temp(chip);
++ return 0;
++}
++static int fan_read_status(struct fan_monitor *fan, int *online, int *status)
++{
++ int monitor = i2c_smbus_read_byte_data(fan->client, 0x10);
++ int control;
++ if (monitor < 0) return monitor;
++ control = i2c_smbus_read_byte_data(fan->client, 0x00);
++ if (control < 0) return control;
++ *online = !!(monitor & BIT(1));
++ if (!*online) *status = POWER_SUPPLY_STATUS_DISCHARGING;
++ else switch ((control >> 4) & 3) {
++ case 1: *status = POWER_SUPPLY_STATUS_CHARGING; break;
++ case 2: *status = POWER_SUPPLY_STATUS_FULL; break;
++ default: *status = POWER_SUPPLY_STATUS_NOT_CHARGING; break;
++ }
++ return 0;
++}
++static int fan_get_property(struct power_supply *psy, enum power_supply_property prop,
++ union power_supply_propval *val)
++{
++ struct fan_monitor *fan = power_supply_get_drvdata(psy);
++ int online, status, ret = fan_read_status(fan, &online, &status);
++ if (ret) return ret;
++ switch (prop) {
++ case POWER_SUPPLY_PROP_ONLINE: val->intval = online; return 0;
++ case POWER_SUPPLY_PROP_STATUS: val->intval = status; return 0;
++ default: return -EINVAL;
++ }
++}
++static enum power_supply_property fan_props[] = {
++ POWER_SUPPLY_PROP_ONLINE, POWER_SUPPLY_PROP_STATUS,
++};
++static const struct power_supply_desc fan_desc = {
++ .name = "fan54046_usb", .type = POWER_SUPPLY_TYPE_USB,
++ .properties = fan_props, .num_properties = ARRAY_SIZE(fan_props),
++ .get_property = fan_get_property,
++};
++static void fan_poll(struct work_struct *work)
++{
++ struct fan_monitor *fan = container_of(to_delayed_work(work), struct fan_monitor, work);
++ int online, status, ret;
++ ret = fan_read_status(fan, &online, &status);
++ if (!ret) ret = fan_control(fan, online);
++ if (ret) {
++  if (control_charging) fan5404x_temp_charging(&fan->charge, 0);
++  dev_err_ratelimited(&fan->client->dev, "charging update failed: %d\n", ret);
++ }
++ if (!fan_read_status(fan, &online, &status) &&
++     (online != fan->last_online || status != fan->last_status)) {
++  fan->last_online = online; fan->last_status = status;
++  power_supply_changed(fan->psy);
++ }
++ schedule_delayed_work(&fan->work, msecs_to_jiffies(5000));
++}
++static void fan_cancel(void *data)
++{
++ struct fan_monitor *fan = data;
++ cancel_delayed_work_sync(&fan->work);
++ if (control_charging) {
++  fan5404x_temp_charging(&fan->charge, 0);
++  if (fan->awake) pm_relax(fan->charge.dev);
++  device_init_wakeup(fan->charge.dev, false);
++ }
++}
++static char *fan_supplied_to[] = { "max170xx_battery" };
++static int fan_probe(struct i2c_client *client)
++{
++ struct fan_monitor *fan;
++ struct power_supply_config cfg = {};
++ int id, ret;
++ if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_BYTE_DATA)) return -EOPNOTSUPP;
++ id = i2c_smbus_read_byte_data(client, 0x03);
++ if (id < 0) return id;
++ /* Osprey variants use FAN54046 (PN 6) or FAN54053 (PN 2).
++  * Both share the status and VBUS monitor registers used here. */
++ if ((id & 0xf8) != 0xb0 && (id & 0xf8) != 0x90)
++  return dev_err_probe(&client->dev, -ENODEV, "Unsupported FAN5404x ID: %#x\n", id);
++ if (control_charging && (id & 0xf8) != 0x90)
++  return dev_err_probe(&client->dev, -ENODEV, "Charging control is only validated for osprey FAN54053\n");
++ fan = devm_kzalloc(&client->dev, sizeof(*fan), GFP_KERNEL);
++ if (!fan) return -ENOMEM;
++ fan->client = client; fan->last_online = fan->last_status = -1;
++ fan->charge.client = client; fan->charge.dev = &client->dev;
++ fan->charge.ic_info_pn = FAN54053; fan->charge.chg_enabled = true;
++ fan->charge.voreg_mv = 4350; fan->charge.ext_temp_volt_mv = 4200;
++ mutex_init(&fan->charge.read_write_lock);
++ if (control_charging) {
++  ret = device_init_wakeup(&client->dev, true);
++  if (ret) return ret;
++ }
++ cfg.drv_data = fan; cfg.fwnode = dev_fwnode(&client->dev);
++ cfg.supplied_to = fan_supplied_to; cfg.num_supplicants = ARRAY_SIZE(fan_supplied_to);
++ fan->psy = devm_power_supply_register(&client->dev, &fan_desc, &cfg);
++ if (IS_ERR(fan->psy)) {
++  if (control_charging) device_init_wakeup(&client->dev, false);
++  return PTR_ERR(fan->psy);
++ }
++ INIT_DELAYED_WORK(&fan->work, fan_poll);
++ ret = devm_add_action_or_reset(&client->dev, fan_cancel, fan);
++ if (ret) return ret;
++ schedule_delayed_work(&fan->work, 0);
++ dev_info(&client->dev, "FAN5404x ID %#x; Motorola charging control=%d\n", id, control_charging);
++ return 0;
++}
++static const struct of_device_id fan_of[] = {
++ { .compatible = "fairchild,fan54046-monitor" }, {},
++};
++MODULE_DEVICE_TABLE(of, fan_of);
++static const struct i2c_device_id fan_ids[] = { { "fan54046-monitor", 0 }, {} };
++MODULE_DEVICE_TABLE(i2c, fan_ids);
++static struct i2c_driver fan_driver = {
++ .driver = { .name = "fan54046-monitor", .of_match_table = fan_of },
++ .probe = fan_probe, .id_table = fan_ids,
++};
++module_i2c_driver(fan_driver);
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("FAN5404x monitor with optional Motorola osprey charging control");
+diff --git a/drivers/power/supply/fan5404x-motorola.inc b/drivers/power/supply/fan5404x-motorola.inc
+new file mode 100644
+index 000000000..a973f77cf
+--- /dev/null
++++ b/drivers/power/supply/fan5404x-motorola.inc
+@@ -0,0 +1,380 @@
++/* Copyright (c) 2014 Motorola Mobility LLC. All rights reserved.
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 2 and
++ * only version 2 as published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ */
++
++/* Copied Motorola charging helpers; Linux 7 integration is in fan54046-monitor.c. */
++
++/* CONTROL0 Register */
++#define REG_CONTROL0         0x00
++#define CONTROL0_TMR_RST     BIT(7)
++#define CONTROL0_EN_STAT     BIT(6)
++#define CONTROL0_STAT        GENMASK(5, 4)
++#define CONTROL0_STAT_SHIFT  4
++#define STAT_READY           0x00
++#define STAT_PWM_ENABLED     0x01
++#define STAT_CHARGE_DONE     0x02
++#define STAT_FAULT           0x03
++#define CONTROL0_BOOST       BIT(3)
++#define CONTROL0_FAULT       GENMASK(2, 0)
++#define CONTROL0_FAULT_SHIFT 0
++#define FAULT_NONE           0x00
++#define FAULT_VBUS_OVP       0x01
++#define FAULT_SLEEP_MODE     0x02
++#define FAULT_POOR_INPUT     0x03
++#define FAULT_BATT_OVP       0x04
++#define FAULT_THERM_SHUTDOWN 0x05
++#define FAULT_TIMER_FAULT    0x06
++#define FAULT_NO_BATTERY     0x07
++
++/* CONTROL1 Register */
++#define REG_CONTROL1           0x01
++#define CONTROL1_IBUSLIM       GENMASK(7, 6)
++#define CONTROL1_IBUSLIM_SHIFT 6
++#define IBUSLIM_FAN54046_100MA     0x00
++#define IBUSLIM_FAN54046_500MA     0x01
++#define IBUSLIM_FAN54046_800MA     0x02
++#define IBUSLIM_FAN54046_NO_LIMIT  0x03
++#define IBUSLIM_FAN54053_500MA     0x00
++#define IBUSLIM_FAN54053_800MA     0x01
++#define IBUSLIM_FAN54053_1100MA    0x02
++#define IBUSLIM_FAN54053_NO_LIMIT  0x03
++#define CONTROL1_VLOWV         GENMASK(5, 4)
++#define CONTROL1_VLOWV_SHIFT   4
++#define VLOWV_3_4V             0
++#define VLOWV_3_5V             1
++#define VLOWV_3_6V             2
++#define VLOWV_3_7V             3
++#define CONTROL1_TE            BIT(3)
++#define CONTROL1_CE_N          BIT(2)
++#define CONTROL1_HZ_MODE       BIT(1)
++#define CONTROL1_OPA_MODE      BIT(0)
++
++/* OREG Register */
++#define REG_OREG              0x02
++#define OREG_OREG             GENMASK(7, 2)
++#define OREG_OREG_SHIFT       2
++#define OREG_DBAT_B           BIT(1)
++#define OREG_EOC              BIT(0)
++
++/* IC INFO Register */
++#define REG_IC_INFO           0x03
++#define IC_INFO_VENDOR_CODE   GENMASK(7, 6)
++#define VENDOR_FAIRCHILD_VAL  0x80
++#define IC_INFO_PN            GENMASK(5, 3)
++#define IC_INFO_PN_SHIFT      3
++#define PN_FAN54040_VAL       0x00
++#define PN_FAN54041_VAL       0x08
++#define PN_FAN54042_VAL       0x10
++#define PN_FAN54045_VAL       0x28
++#define PN_FAN54046_VAL       0x30
++#define PN_FAN54047_VAL       0x30 /* Spec correct? Same as 54046... */
++#define IC_INFO_REV           GENMASK(2, 0)
++#define IC_INFO_REV_SHIFT     0
++
++/* IBAT Register */
++#define REG_IBAT              0x04
++#define IBAT_RESET            BIT(7)
++#define IBAT_IOCHARGE         GENMASK(6, 3)
++#define IBAT_IOCHARGE_SHIFT   3
++#define IBAT_ITERM            GENMASK(2, 0)
++#define IBAT_ITERM_SHIFT      0
++
++/* VBUS CONTROL Register */
++#define REG_VBUS_CONTROL      0x05
++#define VBUS_PROD             BIT(6)
++#define VBUS_IO_LEVEL         BIT(5)
++#define VBUS_VBUS_CON         BIT(4)
++#define VBUS_SP               BIT(3)
++#define VBUS_VBUSLIM          GENMASK(2, 0)
++#define VBUS_VBUSLIM_SHIFT    0
++
++/* SAFETY Register */
++#define REG_SAFETY            0x06
++#define SAFETY_ISAFE          GENMASK(7, 4)
++#define SAFETY_ISAFE_SHIFT    4
++#define SAFETY_VSAFE          GENMASK(3, 0)
++#define SAFETY_VSAFE_SHIFT    0
++
++/* POST CHARGING Register */
++#define REG_POST_CHARGING     0x07
++#define PC_BDET               GENMASK(7, 6)
++#define PC_BDET_SHIFT         6
++#define PC_VBUS_LOAD          GENMASK(5, 4)
++#define PC_VBUS_LOAD_SHIFT    4
++#define PC_PC_EN              BIT(3)
++#define PC_PC_IT              GENMASK(2, 0)
++#define PC_PC_IT_SHIFT        0
++
++/* MONITOR0 Register */
++#define REG_MONITOR0          0x10
++#define MONITOR0_ITERM_CMP    BIT(7)
++#define MONITOR0_VBAT_CMP     BIT(6)
++#define MONITOR0_LINCHG       BIT(5)
++#define MONITOR0_T_120        BIT(4)
++#define MONITOR0_ICHG         BIT(3)
++#define MONITOR0_IBUS         BIT(2)
++#define MONITOR0_VBUS_VALID   BIT(1)
++#define MONITOR0_CV           BIT(0)
++
++/* MONITOR1 Register */
++#define REG_MONITOR1          0x11
++#define MONITOR1_GATE         BIT(7)
++#define MONITOR1_VBAT         BIT(6)
++#define MONITOR1_POK_B        BIT(5)
++#define MONITOR1_DIS_LEVEL    BIT(4)
++#define MONITOR1_NOBAT        BIT(3)
++#define MONITOR1_PC_ON        BIT(2)
++
++/* NTC Register */
++#define REG_NTC               0x12
++
++/* WD CONTROL Register */
++#define REG_WD_CONTROL        0x13
++#define WD_CONTROL_EN_VREG    BIT(2)
++#define WD_CONTROL_WD_DIS     BIT(1)
++
++/* REG RESTART Register */
++#define REG_RESTART           0xFA
++
++/* FAN540XX IC PART NO */
++#define FAN54046    0X06
++#define FAN54053    0X02
++
++
++static int __fan5404x_read(struct fan5404x_chg *chip, int reg,
++				uint8_t *val)
++{
++	int ret;
++
++	ret = i2c_smbus_read_byte_data(chip->client, reg);
++	if (ret < 0) {
++		dev_err(chip->dev,
++			"i2c read fail: can't read from %02x: %d\n", reg, ret);
++		return ret;
++	} else {
++		*val = ret;
++	}
++
++	return 0;
++}
++
++static int __fan5404x_write(struct fan5404x_chg *chip, int reg,
++						uint8_t val)
++{
++	int ret;
++
++	if (chip->factory_mode)
++		return 0;
++
++	ret = i2c_smbus_write_byte_data(chip->client, reg, val);
++	if (ret < 0) {
++		dev_err(chip->dev,
++			"i2c write fail: can't write %02x to %02x: %d\n",
++			val, reg, ret);
++		return ret;
++	}
++
++	dev_dbg(chip->dev, "Writing 0x%02x=0x%02x\n", reg, val);
++	return 0;
++}
++
++static int fan5404x_masked_write(struct fan5404x_chg *chip, int reg,
++						uint8_t mask, uint8_t val)
++{
++	int rc;
++	uint8_t temp;
++
++	mutex_lock(&chip->read_write_lock);
++	rc = __fan5404x_read(chip, reg, &temp);
++	if (rc < 0) {
++		dev_err(chip->dev, "read failed: reg=%03X, rc=%d\n", reg, rc);
++		goto out;
++	}
++	temp &= ~mask;
++	temp |= val & mask;
++	rc = __fan5404x_write(chip, reg, temp);
++	if (rc < 0) {
++		dev_err(chip->dev,
++			"write failed: reg=%03X, rc=%d\n", reg, rc);
++	}
++out:
++	mutex_unlock(&chip->read_write_lock);
++	return rc;
++}
++
++#define OREG_MIN      3500
++#define OREG_STEP_MV  20
++#define OREG_STEPS    48
++#define OREG_VALUE(s) (OREG_MIN + s*OREG_STEP_MV)
++static int fan5404x_set_oreg(struct fan5404x_chg *chip, int value)
++{
++	int i;
++	int rc;
++
++	for (i = OREG_STEPS; i >= 0; i--)
++		if (value >= OREG_VALUE(i))
++			break;
++
++	if (i < 0)
++		return -EINVAL;
++
++	rc = fan5404x_masked_write(chip, REG_OREG, OREG_OREG,
++					i << OREG_OREG_SHIFT);
++	if (rc) {
++		dev_err(chip->dev, "Failed to set OREG_OREG: %d\n", rc);
++		return rc;
++	}
++
++	return 0;
++}
++
++static int ibuslim_fan54046_vals[] = {
++	[IBUSLIM_FAN54046_100MA] = 100,
++	[IBUSLIM_FAN54046_500MA] = 500,
++	[IBUSLIM_FAN54046_800MA] = 800,
++	[IBUSLIM_FAN54046_NO_LIMIT] = INT_MAX
++};
++
++static int ibuslim_fan54053_vals[] = {
++	[IBUSLIM_FAN54053_500MA]   = 500,
++	[IBUSLIM_FAN54053_800MA]   = 800,
++	[IBUSLIM_FAN54053_1100MA]  = 1100,
++	[IBUSLIM_FAN54053_NO_LIMIT] = INT_MAX
++};
++
++static int fan5404x_set_ibuslim(struct fan5404x_chg *chip,
++				int limit)
++{
++	int i;
++	int rc;
++
++	if (chip->ic_info_pn == FAN54046) {
++		for (i = ARRAY_SIZE(ibuslim_fan54046_vals) - 1 -
++			     chip->max_rate_cap;
++		     i >= 0; i--)
++			if (limit >= ibuslim_fan54046_vals[i])
++				break;
++	} else {
++		for (i = ARRAY_SIZE(ibuslim_fan54053_vals) - 1 -
++			     chip->max_rate_cap;
++		     i >= 0; i--)
++			if (limit >= ibuslim_fan54053_vals[i])
++				break;
++	}
++
++	if (i < 0)
++		return -EINVAL;
++
++	rc = fan5404x_masked_write(chip, REG_CONTROL1, CONTROL1_IBUSLIM,
++					i << CONTROL1_IBUSLIM_SHIFT);
++	if (rc) {
++		dev_err(chip->dev, "Failed to set IBUSLIM: %d\n", rc);
++		return rc;
++	} else if (chip->ic_info_pn == FAN54046) {
++		dev_warn(chip->dev, "Set IBUSLIM: %d mA\n",
++			 ibuslim_fan54046_vals[i]);
++	} else {
++		dev_warn(chip->dev, "Set IBUSLIM: %d mA\n",
++			 ibuslim_fan54053_vals[i]);
++	}
++
++	return 0;
++}
++
++#define IBAT_IOCHARGE_MIN     550
++#define IBAT_IOCHARGE_STEP_MA 100
++#define IBAT_IOCHARGE_STEPS   11
++#define IBAT_STEP_CURRENT(s)  (IBAT_IOCHARGE_MIN + s*IBAT_IOCHARGE_STEP_MA)
++static int fan5404x_set_iocharge(struct fan5404x_chg *chip,
++				int limit)
++{
++	int i;
++	int rc;
++
++	for (i = IBAT_IOCHARGE_STEPS; i >= 0; i--)
++		if (limit >= IBAT_STEP_CURRENT(i))
++			break;
++
++	if (i < 0)
++		return -EINVAL;
++
++	/* Need to keep RESET low... */
++	rc = fan5404x_masked_write(chip, REG_IBAT, IBAT_IOCHARGE | IBAT_RESET,
++						i << IBAT_IOCHARGE_SHIFT);
++	if (rc) {
++		dev_err(chip->dev, "Failed to set IOCHARGE: %d\n", rc);
++		return rc;
++	}
++
++	return 0;
++}
++
++
++static int fan5404x_temp_charging(struct fan5404x_chg *chip, int enable)
++{
++	int rc = 0;
++
++	pr_debug("%s: charging enable = %d\n", __func__, enable);
++
++	if (enable && (!chip->chg_enabled)) {
++		dev_dbg(chip->dev,
++			"%s: chg_enabled is %d, not to enable charging\n",
++					__func__, chip->chg_enabled);
++		return 0;
++	}
++
++	rc = fan5404x_masked_write(chip, REG_CONTROL1, CONTROL1_CE_N,
++				enable ? 0 : CONTROL1_CE_N);
++	if (rc) {
++		dev_err(chip->dev, "start-charge: Failed to set CE_N\n");
++		return rc;
++	}
++
++	chip->charging = enable;
++
++	return 0;
++}
++
++static void fan5404x_set_chrg_path_temp(struct fan5404x_chg *chip)
++{
++	if (chip->demo_mode) {
++		fan5404x_set_oreg(chip, 4000);
++		fan5404x_temp_charging(chip, 1);
++		return;
++	} else if ((chip->batt_cool || chip->batt_warm)
++		   && !chip->ext_high_temp)
++		fan5404x_set_oreg(chip, chip->ext_temp_volt_mv);
++	else
++		fan5404x_set_oreg(chip, chip->voreg_mv);
++
++	if (chip->ext_high_temp ||
++		chip->batt_cold ||
++		chip->batt_hot ||
++		chip->chg_done_batt_full)
++		fan5404x_temp_charging(chip, 0);
++	else
++		fan5404x_temp_charging(chip, 1);
++}
++
++static int fan5404x_hw_init(struct fan5404x_chg *chip)
++{
++	int rc;
++
++	/* Disable T32 */
++	rc = fan5404x_masked_write(chip, REG_WD_CONTROL, WD_CONTROL_WD_DIS,
++							WD_CONTROL_WD_DIS);
++	if (rc) {
++		dev_err(chip->dev, "couldn't disable T32 rc = %d\n", rc);
++		return rc;
++	}
++
++	return 0;
++}

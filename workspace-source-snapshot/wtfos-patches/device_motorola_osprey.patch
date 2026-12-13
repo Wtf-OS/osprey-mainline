@@ -1,0 +1,62 @@
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index 33e46f2..fb44845 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -32,7 +32,7 @@ TARGET_KERNEL_CONFIG := osprey_defconfig
+ # Partitions
+ BOARD_BOOTIMAGE_PARTITION_SIZE := 16777216     # 16384 * 1024 mmcblk0p31
+ BOARD_CACHEIMAGE_PARTITION_SIZE := 268435456   # 262144 * 1024 mmcblk0p40
+-BOARD_RECOVERYIMAGE_PARTITION_SIZE := 16879616 # 16484 * 1024 mmcblk0p32
++BOARD_RECOVERYIMAGE_PARTITION_SIZE := 25165824
+ BOARD_SYSTEMIMAGE_PARTITION_SIZE := 2432696320 # 2375680 * 1024 mmcblk0p41
+ BOARD_PERSISTIMAGE_PARTITION_SIZE := 8388608   # 8192 * 1024 mmcblk0p29
+ BOARD_USERDATAIMAGE_PARTITION_SIZE := 4865261568 # 4751232 * 1024 mmcblk0p42
+diff --git a/lineage_osprey.mk b/lineage_osprey.mk
+index 72aa043..f2dca13 100644
+--- a/lineage_osprey.mk
++++ b/lineage_osprey.mk
+@@ -20,6 +20,9 @@ $(call inherit-product, $(SRC_TARGET_DIR)/product/full_base_telephony.mk)
+ $(call inherit-product, device/motorola/osprey/device.mk)
+ 
+ # Inherit some common Lineage stuff.
++# ROM Branding
++TARGET_UNOFFICIAL_BUILD_ID := MrBoombastic
++
+ $(call inherit-product, vendor/lineage/config/common_mini_phone.mk)
+ 
+ # Boot animation
+@@ -34,10 +37,6 @@ PRODUCT_MODEL := MotoG3
+ PRODUCT_BRAND := Motorola
+ PRODUCT_MANUFACTURER := Motorola
+ 
+-BUILD_FINGERPRINT := "motorola/osprey_retus/osprey_umts:6.0/MPI24.65-25.1/1:user/release-keys"
++BUILD_FINGERPRINT := "motorola/osprey_reteu/osprey_umts:6.0/MPI24.65-33.1/1:user/release-keys"
+ 
+-PRODUCT_BUILD_PROP_OVERRIDES += \
+-    PRODUCT_NAME=osprey \
+-    TARGET_DEVICE="osprey"
+-    PRIVATE_BUILD_DESC="osprey_retus-user 6.0 MPI24.65-25.1 1 release-keys"
+ 
+diff --git a/system_prop.mk b/system_prop.mk
+index e2d46ae..119fcb8 100644
+--- a/system_prop.mk
++++ b/system_prop.mk
+@@ -1,9 +1,12 @@
+ # Audio
+-PRODUCT_PROPERTY_OVERRIDES += \
+-    persist.vendor.audio.fluence.mode=endfire \
+-    persist.vendor.audio.fluence.voicecall=true \
+-    ro.vendor.audio.sdk.fluencetype=fluence
++PRODUCT_PROPERTY_OVERRIDES +=     persist.vendor.audio.fluence.mode=endfire     persist.vendor.audio.fluence.voicecall=true     ro.vendor.audio.sdk.fluencetype=fluence
+ 
+ # Display
+-PRODUCT_PROPERTY_OVERRIDES += \
+-    debug.hwui.use_buffer_age=false
++PRODUCT_PROPERTY_OVERRIDES +=     debug.hwui.use_buffer_age=false
++
++# ADB / Debugging
++PRODUCT_PROPERTY_OVERRIDES +=     persist.sys.usb.config=mtp,adb     persist.service.adb.enable=1     persist.service.debuggable=1
++
++# Hardware timeout multiplier for slow eMMC/1GB RAM cold boot
++PRODUCT_PROPERTY_OVERRIDES +=     ro.hw_timeout_multiplier=3     service.adb.tcp.port=5555
++PRODUCT_PROPERTY_OVERRIDES += persist.sys.root_access=3

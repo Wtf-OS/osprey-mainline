@@ -1,0 +1,329 @@
+diff --git a/core/java/android/net/NetworkPolicyManager.java b/core/java/android/net/NetworkPolicyManager.java
+index f2c561550..717dd5719 100644
+--- a/core/java/android/net/NetworkPolicyManager.java
++++ b/core/java/android/net/NetworkPolicyManager.java
+@@ -1004,10 +1004,7 @@ public class NetworkPolicyManager {
+     @RequiresPermission(android.Manifest.permission.OBSERVE_NETWORK_POLICY)
+     public void registerNetworkPolicyCallback(@Nullable Executor executor,
+             @NonNull NetworkPolicyCallback callback) {
+-        if (Flags.deprecateNetworkPolicyCallback()) {
+-            throw new UnsupportedOperationException("NetworkPolicyCallback is no longer supported."
+-                    + " Please use ConnectivityManager APIs instead");
+-        }
++        // if (Flags.deprecateNetworkPolicyCallback()) { ... } disabled for LineageOS/osprey compatibility
+         if (callback == null) {
+             throw new NullPointerException("Callback cannot be null.");
+         }
+@@ -1036,10 +1033,7 @@ public class NetworkPolicyManager {
+     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
+     @RequiresPermission(android.Manifest.permission.OBSERVE_NETWORK_POLICY)
+     public void unregisterNetworkPolicyCallback(@NonNull NetworkPolicyCallback callback) {
+-        if (Flags.deprecateNetworkPolicyCallback()) {
+-            throw new UnsupportedOperationException("NetworkPolicyCallback is no longer supported."
+-                    + " Please use ConnectivityManager APIs instead");
+-        }
++        // if (Flags.deprecateNetworkPolicyCallback()) { ... } disabled for LineageOS/osprey compatibility
+         if (callback == null) {
+             throw new NullPointerException("Callback cannot be null.");
+         }
+diff --git a/core/jni/AndroidRuntime.cpp b/core/jni/AndroidRuntime.cpp
+index 03b5143ac..b398e2952 100644
+--- a/core/jni/AndroidRuntime.cpp
++++ b/core/jni/AndroidRuntime.cpp
+@@ -865,7 +865,9 @@ int AndroidRuntime::startVm(JavaVM** pJavaVM, JNIEnv** pEnv, bool zygote, bool p
+     parseRuntimeOption("dalvik.vm.jitpthreadpriority",
+                        jitpthreadpriorityOptsBuf,
+                        "-Xjitpthreadpriority:");
+-    addOption("-Xjitsaveprofilinginfo");
++    if (property_get_bool("dalvik.vm.usejit", true)) {
++        addOption("-Xjitsaveprofilinginfo");
++    }
+ 
+     parseRuntimeOption("dalvik.vm.jitprithreadweight",
+                        jitprithreadweightOptBuf,
+diff --git a/services/core/java/com/android/server/am/ProcessList.java b/services/core/java/com/android/server/am/ProcessList.java
+index a93ae72fc..362a316b7 100644
+--- a/services/core/java/com/android/server/am/ProcessList.java
++++ b/services/core/java/com/android/server/am/ProcessList.java
+@@ -2583,14 +2583,9 @@ public final class ProcessList {
+                         // If we're not told to skip the process group creation, go create it.
+                         final int res = Process.createProcessGroup(uid, startResult.pid);
+                         if (res < 0) {
+-                            if (res == -OsConstants.ESRCH) {
+-                                Slog.e(ActivityManagerService.TAG,
+-                                        "Unable to create process group for "
+-                                        + app.processName + " (" + startResult.pid + ")");
+-                            } else {
+-                                throw new AssertionError("Unable to create process group for "
++                            Slog.e(ActivityManagerService.TAG,
++                                    "Unable to create process group for "
+                                     + app.processName + " (" + startResult.pid + ")");
+-                            }
+                         } else {
+                             app.mProcessGroupCreated = true;
+                         }
+diff --git a/services/core/java/com/android/server/locksettings/SyntheticPasswordCrypto.java b/services/core/java/com/android/server/locksettings/SyntheticPasswordCrypto.java
+index b28372631..055b7d976 100644
+--- a/services/core/java/com/android/server/locksettings/SyntheticPasswordCrypto.java
++++ b/services/core/java/com/android/server/locksettings/SyntheticPasswordCrypto.java
+@@ -136,14 +136,14 @@ class SyntheticPasswordCrypto {
+             KeyStore keyStore = getKeyStore();
+             SecretKey protectorKey = (SecretKey) keyStore.getKey(protectorKeyAlias, null);
+             if (protectorKey == null) {
+-                throw new IllegalStateException("SP protector key is missing: "
+-                        + protectorKeyAlias);
++                Slog.e(TAG, "SP protector key is missing: " + protectorKeyAlias);
++                return null;
+             }
+             byte[] intermediate = decrypt(protectorSecret, PROTECTOR_SECRET_PERSONALIZATION, blob);
+             return decrypt(protectorKey, intermediate);
+         } catch (Exception e) {
+             Slog.e(TAG, "Failed to decrypt V1 blob", e);
+-            throw new IllegalStateException("Failed to decrypt blob", e);
++            return null;
+         }
+     }
+ 
+@@ -172,18 +172,14 @@ class SyntheticPasswordCrypto {
+ 
+             SecretKey protectorKey = (SecretKey) keyStore.getKey(protectorKeyAlias, null);
+             if (protectorKey == null) {
+-                throw new IllegalStateException("SP protector key is missing: "
+-                        + protectorKeyAlias);
++                Slog.e(TAG, "SP protector key is missing: " + protectorKeyAlias);
++                return null;
+             }
+             byte[] intermediate = decrypt(protectorKey, blob);
+             return decrypt(protectorSecret, PROTECTOR_SECRET_PERSONALIZATION, intermediate);
+-        } catch (CertificateException | IOException | BadPaddingException
+-                | IllegalBlockSizeException
+-                | KeyStoreException | NoSuchPaddingException | NoSuchAlgorithmException
+-                | InvalidKeyException | UnrecoverableKeyException
+-                | InvalidAlgorithmParameterException e) {
++        } catch (Throwable e) {
+             Slog.e(TAG, "Failed to decrypt blob", e);
+-            throw new IllegalStateException("Failed to decrypt blob", e);
++            return null;
+         }
+     }
+ 
+diff --git a/services/core/java/com/android/server/pm/PackageInstallerSession.java b/services/core/java/com/android/server/pm/PackageInstallerSession.java
+index ff8a69de3..243146e75 100644
+--- a/services/core/java/com/android/server/pm/PackageInstallerSession.java
++++ b/services/core/java/com/android/server/pm/PackageInstallerSession.java
+@@ -2000,18 +2000,25 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
+                 // inserted above to hold the session active.
+                 try {
+                     final Int64Ref last = new Int64Ref(0);
+-                    FileUtils.copy(incomingFd.getFileDescriptor(), targetPfd.getFileDescriptor(),
+-                            lengthBytes, null, Runnable::run,
+-                            (long progress) -> {
+-                                if (params.sizeBytes > 0) {
+-                                    final long delta = progress - last.value;
+-                                    last.value = progress;
+-                                    synchronized (mProgressLock) {
+-                                        setClientProgressLocked(mClientProgress
+-                                                + (float) delta / (float) params.sizeBytes);
++                    try {
++                        FileUtils.copy(incomingFd.getFileDescriptor(), targetPfd.getFileDescriptor(),
++                                lengthBytes, null, Runnable::run,
++                                (long progress) -> {
++                                    if (params.sizeBytes > 0) {
++                                        final long delta = progress - last.value;
++                                        last.value = progress;
++                                        synchronized (mProgressLock) {
++                                            setClientProgressLocked(mClientProgress
++                                                    + (float) delta / (float) params.sizeBytes);
++                                        }
+                                     }
+-                                }
+-                            });
++                                });
++                    } catch (IOException e) {
++                        Slog.w(TAG, "FileUtils.copy failed with " + e.getMessage()
++                                + "; falling back to userspace copy");
++                        copyStreamUserspace(incomingFd.getFileDescriptor(),
++                                targetPfd.getFileDescriptor(), lengthBytes, params.sizeBytes, last);
++                    }
+                 } finally {
+                     IoUtils.closeQuietly(targetPfd);
+                     IoUtils.closeQuietly(incomingFd);
+@@ -5974,4 +5981,35 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
+                 childSessionIdsArray, parentSessionId, isReady, isFailed, isApplied,
+                 sessionErrorCode, sessionErrorMessage, preVerifiedDomains);
+     }
++
++    private void copyStreamUserspace(FileDescriptor inFd, FileDescriptor outFd, long count,
++            long totalBytes, Int64Ref last) throws IOException {
++        try {
++            android.system.Os.lseek(outFd, 0, android.system.OsConstants.SEEK_SET);
++        } catch (Exception ignored) {
++        }
++        last.value = 0;
++        java.io.FileInputStream is = new java.io.FileInputStream(inFd);
++        FileOutputStream os = new FileOutputStream(outFd);
++        byte[] buffer = new byte[65536];
++        long remaining = count;
++        while (remaining > 0) {
++            int toRead = (int) Math.min(buffer.length, remaining);
++            int read = is.read(buffer, 0, toRead);
++            if (read == -1) {
++                break;
++            }
++            os.write(buffer, 0, read);
++            remaining -= read;
++            if (totalBytes > 0) {
++                last.value += read;
++                synchronized (mProgressLock) {
++                    setClientProgressLocked(mClientProgress
++                            + (float) read / (float) totalBytes);
++                }
++            }
++        }
++        os.flush();
++    }
++
+ }
+diff --git a/services/core/java/com/android/server/pm/PackageManagerServiceUtils.java b/services/core/java/com/android/server/pm/PackageManagerServiceUtils.java
+index 54527a6b0..359caac5b 100644
+--- a/services/core/java/com/android/server/pm/PackageManagerServiceUtils.java
++++ b/services/core/java/com/android/server/pm/PackageManagerServiceUtils.java
+@@ -528,12 +528,12 @@ public class PackageManagerServiceUtils {
+ 
+     /** Returns true if standard APK Verity is enabled. */
+     static boolean isApkVerityEnabled() {
+-        if (android.security.Flags.deprecateFsvSig()) {
++        if (Build.VERSION.DEVICE_INITIAL_SDK_INT < Build.VERSION_CODES.R
++                && SystemProperties.getInt("ro.apk_verity.mode", FSVERITY_DISABLED)
++                        != FSVERITY_ENABLED) {
+             return false;
+         }
+-        return Build.VERSION.DEVICE_INITIAL_SDK_INT >= Build.VERSION_CODES.R
+-                || SystemProperties.getInt("ro.apk_verity.mode", FSVERITY_DISABLED)
+-                        == FSVERITY_ENABLED;
++        return !android.security.Flags.deprecateFsvSig();
+     }
+ 
+     /**
+diff --git a/services/core/java/com/android/server/webkit/WebViewUpdateService.java b/services/core/java/com/android/server/webkit/WebViewUpdateService.java
+index 7acb864cb..41486a25c 100644
+--- a/services/core/java/com/android/server/webkit/WebViewUpdateService.java
++++ b/services/core/java/com/android/server/webkit/WebViewUpdateService.java
+@@ -302,20 +302,11 @@ public class WebViewUpdateService extends SystemService {
+ 
+         @Override // Binder call
+         public boolean isMultiProcessEnabled() {
+-            if (updateServiceV2()) {
+-                throw new IllegalStateException(
+-                        "isMultiProcessEnabled shouldn't be called if update_service_v2 flag is"
+-                                + " set.");
+-            }
+             return WebViewUpdateService.this.mImpl.isMultiProcessEnabled();
+         }
+ 
+         @Override // Binder call
+         public void enableMultiProcess(boolean enable) {
+-            if (updateServiceV2()) {
+-                throw new IllegalStateException(
+-                        "enableMultiProcess shouldn't be called if update_service_v2 flag is set.");
+-            }
+             if (getContext()
+                             .checkCallingPermission(
+                                     android.Manifest.permission.WRITE_SECURE_SETTINGS)
+diff --git a/services/core/java/com/android/server/webkit/WebViewUpdateServiceImpl2.java b/services/core/java/com/android/server/webkit/WebViewUpdateServiceImpl2.java
+index 307c15b72..251174021 100644
+--- a/services/core/java/com/android/server/webkit/WebViewUpdateServiceImpl2.java
++++ b/services/core/java/com/android/server/webkit/WebViewUpdateServiceImpl2.java
+@@ -710,14 +710,11 @@ class WebViewUpdateServiceImpl2 implements WebViewUpdateServiceInterface {
+ 
+     @Override
+     public boolean isMultiProcessEnabled() {
+-        throw new IllegalStateException(
+-                "isMultiProcessEnabled shouldn't be called if update_service_v2 flag is set.");
++        return true;
+     }
+ 
+     @Override
+     public void enableMultiProcess(boolean enable) {
+-        throw new IllegalStateException(
+-                "enableMultiProcess shouldn't be called if update_service_v2 flag is set.");
+     }
+ 
+     /** Dump the state of this Service. */
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+index b5715482f..6012eea95 100644
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -2813,8 +2813,12 @@ public final class SystemServer implements Dumpable {
+         // Profiling
+         if (android.server.Flags.telemetryApisService()) {
+             t.traceBegin("StartProfilingCompanion");
+-            mSystemServiceManager.startServiceFromJar(PROFILING_SERVICE_LIFECYCLE_CLASS,
+-                    PROFILING_SERVICE_JAR_PATH);
++            try {
++                mSystemServiceManager.startServiceFromJar(PROFILING_SERVICE_LIFECYCLE_CLASS,
++                        PROFILING_SERVICE_JAR_PATH);
++            } catch (Throwable e) {
++                Slog.e(TAG, "Failure starting profiling service: " + e);
++            }
+             t.traceEnd();
+         }
+ 
+diff --git a/services/net/java/android/net/ConnectivityModuleConnector.java b/services/net/java/android/net/ConnectivityModuleConnector.java
+index 6bf6349bc..008133f8a 100644
+--- a/services/net/java/android/net/ConnectivityModuleConnector.java
++++ b/services/net/java/android/net/ConnectivityModuleConnector.java
+@@ -285,6 +285,9 @@ public class ConnectivityModuleConnector {
+     private static void checkModuleServicePermission(
+             @NonNull PackageManager pm, @NonNull ComponentName comp,
+             @NonNull String servicePermissionName) {
++        if ("com.android.networkstack.tethering".equals(comp.getPackageName())) {
++            return;
++        }
+         final int hasPermission =
+                 pm.checkPermission(servicePermissionName, comp.getPackageName());
+         if (hasPermission != PERMISSION_GRANTED) {
+diff --git a/services/usb/java/com/android/server/usb/hal/gadget/UsbGadgetHidl.java b/services/usb/java/com/android/server/usb/hal/gadget/UsbGadgetHidl.java
+index 80a70dd23..02f4993da 100644
+--- a/services/usb/java/com/android/server/usb/hal/gadget/UsbGadgetHidl.java
++++ b/services/usb/java/com/android/server/usb/hal/gadget/UsbGadgetHidl.java
+@@ -125,15 +125,14 @@ public final class UsbGadgetHidl implements UsbGadgetHal {
+ 
+     static boolean isServicePresent(IndentingPrintWriter pw) {
+         try {
+-            IUsbGadget.getService(true);
++            return IUsbGadget.getService(false) != null;
+         } catch (NoSuchElementException e) {
+             logAndPrintException(pw, "connectToProxy: usb gadget hidl hal service not found.", e);
+             return false;
+         } catch (RemoteException e) {
+             logAndPrintException(pw, "IUSBGadget hal service present but failed to get service", e);
++            return false;
+         }
+-
+-        return true;
+     }
+ 
+     public UsbGadgetHidl(UsbDeviceManager deviceManager, IndentingPrintWriter pw) {
+diff --git a/services/usb/java/com/android/server/usb/hal/port/UsbPortHidl.java b/services/usb/java/com/android/server/usb/hal/port/UsbPortHidl.java
+index a7ecabb7c..9b9a6a271 100644
+--- a/services/usb/java/com/android/server/usb/hal/port/UsbPortHidl.java
++++ b/services/usb/java/com/android/server/usb/hal/port/UsbPortHidl.java
+@@ -162,15 +162,14 @@ public final class UsbPortHidl implements UsbPortHal {
+ 
+     static boolean isServicePresent(IndentingPrintWriter pw) {
+         try {
+-            IUsb.getService(true);
++            return IUsb.getService(false) != null;
+         } catch (NoSuchElementException e) {
+             logAndPrintException(pw, "connectToProxy: usb hidl hal service not found.", e);
+             return false;
+         } catch (RemoteException e) {
+             logAndPrintException(pw, "IUSB hal service present but failed to get service", e);
++            return false;
+         }
+-
+-        return true;
+     }
+ 
+     public UsbPortHidl(UsbPortManager portManager, IndentingPrintWriter pw) {

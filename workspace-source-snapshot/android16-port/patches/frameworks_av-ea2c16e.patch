@@ -1,0 +1,25 @@
+From ea2c16eb0d8037693028dfe486e2a20a21f24071 Mon Sep 17 00:00:00 2001
+From: MrBoombastic <contact@amroz.xyz>
+Date: Fri, 9 Oct 2026 13:35:55 +0200
+Subject: [PATCH] fix(mainline): allow mediaextractor memfd syscalls
+
+Change-Id: I4de95e27003e9b0a6598c71ac0b79be8a401a6fe
+---
+ .../mediaextractor/seccomp_policy/mediaextractor-arm.policy   | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/services/mediaextractor/seccomp_policy/mediaextractor-arm.policy b/services/mediaextractor/seccomp_policy/mediaextractor-arm.policy
+index e1f7fe7..f9ab58c 100644
+--- a/services/mediaextractor/seccomp_policy/mediaextractor-arm.policy
++++ b/services/mediaextractor/seccomp_policy/mediaextractor-arm.policy
+@@ -62,3 +62,7 @@ _llseek: 1
+ 
+ @include /apex/com.android.media/etc/seccomp_policy/crash_dump.arm.policy
+ @include /apex/com.android.media/etc/seccomp_policy/code_coverage.arm.policy
++
++# Mainline uses memfd instead of the removed ashmem driver.
++memfd_create: 1
++ftruncate64: 1
+-- 
+2.47.3
+

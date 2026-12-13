@@ -1,0 +1,27 @@
+From 29f1ceb707758bd4d887b4eb7b5ff409ef6e9f99 Mon Sep 17 00:00:00 2001
+From: MrBoombastic <contact@amroz.xyz>
+Date: Fri, 9 Oct 2026 02:20:38 +0200
+Subject: [PATCH] fix(mainline): allow memfd for probe HAL transport
+
+Change-Id: If9391f66178cad97f09a286228802bdc93a97e0b
+---
+ libcutils/ashmem-dev.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/libcutils/ashmem-dev.cpp b/libcutils/ashmem-dev.cpp
+index 46b8ef2..56c89c1 100644
+--- a/libcutils/ashmem-dev.cpp
++++ b/libcutils/ashmem-dev.cpp
+@@ -89,7 +89,8 @@ static bool pin_deprecation_warn = true; /* Log the pin deprecation warning only
+ static bool check_vendor_memfd_allowed() {
+     static bool is_treblelized = android::base::GetBoolProperty("ro.treble.enabled", false);
+ 
+-    return is_treblelized;
++    // Opt-in for the mainline probe: both sides of FMQ use memfd-capable libcutils.
++    return is_treblelized || android::base::GetBoolProperty("debug.mainline.allow_memfd", false);
+ }
+ 
+ /* Determine if memfd can be supported. This is just one-time hardwork
+-- 
+2.47.3
+

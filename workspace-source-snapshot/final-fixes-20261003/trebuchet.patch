@@ -1,0 +1,38 @@
+diff --git a/quickstep/src/com/android/launcher3/statehandlers/DesktopVisibilityController.java b/quickstep/src/com/android/launcher3/statehandlers/DesktopVisibilityController.java
+index 3dcb2ac..3ae272f 100644
+--- a/quickstep/src/com/android/launcher3/statehandlers/DesktopVisibilityController.java
++++ b/quickstep/src/com/android/launcher3/statehandlers/DesktopVisibilityController.java
+@@ -320,8 +320,8 @@ public class DesktopVisibilityController {
+         }
+         setRecentsGestureInProgress(false);
+ 
+-        if (endTarget == null) {
+-            // Gesture did not result in a new end target. Ensure launchers gets paused again.
++        if (endTarget == null && areDesktopTasksVisible()) {
++            // Only visible desktop tasks keep launcher paused after a cancelled gesture.
+             markLauncherPaused();
+         }
+     }
+diff --git a/src/com/android/launcher3/config/FeatureFlags.java b/src/com/android/launcher3/config/FeatureFlags.java
+index 8fe1b34..4d5f443 100644
+--- a/src/com/android/launcher3/config/FeatureFlags.java
++++ b/src/com/android/launcher3/config/FeatureFlags.java
+@@ -19,7 +19,6 @@ package com.android.launcher3.config;
+ import static com.android.launcher3.config.FeatureFlags.BooleanFlag.DISABLED;
+ import static com.android.launcher3.config.FeatureFlags.BooleanFlag.ENABLED;
+ import static com.android.wm.shell.Flags.enableTaskbarNavbarUnification;
+-import static com.android.wm.shell.Flags.enableTaskbarOnPhones;
+ 
+ import android.content.res.Resources;
+ 
+@@ -103,8 +102,9 @@ public final class FeatureFlags {
+     public static final BooleanFlag NOTIFY_CRASHES = getDebugFlag(270393108, "NOTIFY_CRASHES",
+             DISABLED, "Sends a notification whenever launcher encounters an uncaught exception.");
+ 
++    // Legacy phone SystemUI owns navigation; match its flags before enabling unification.
+     public static final boolean ENABLE_TASKBAR_NAVBAR_UNIFICATION =
+-            enableTaskbarNavbarUnification() && (!isPhone() || enableTaskbarOnPhones());
++            enableTaskbarNavbarUnification() && !isPhone();
+ 
+     private static boolean isPhone() {
+         final boolean isPhone;

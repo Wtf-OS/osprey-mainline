@@ -1,0 +1,16 @@
+diff --git a/device/motorola/msm8916-common/system_prop.mk b/device/motorola/msm8916-common/system_prop.mk
+--- a/device/motorola/msm8916-common/system_prop.mk
++++ b/device/motorola/msm8916-common/system_prop.mk
+@@ -40,4 +40,5 @@
+ # Display
+ PRODUCT_PROPERTY_OVERRIDES += \
+     ro.opengles.version=196608 \
++    ro.hardware.egl=adreno \
+     debug.sf.recomputecrop=0 \
+@@ -169,5 +170,4 @@
+ # System
+ PRODUCT_PROPERTY_OVERRIDES += \
+-    persist.sys.binary_xml=false \
+-    ro.vndk.version=current
++    persist.sys.binary_xml=false
+ 

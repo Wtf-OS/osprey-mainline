@@ -1,0 +1,1740 @@
+commit 377115effecdad567d1b555cb7eb3cfe8e7370c6
+Author:     MrBoombastic <contact@amroz.xyz>
+AuthorDate: Fri Oct 9 02:20:38 2026 +0200
+Commit:     MrBoombastic <contact@amroz.xyz>
+CommitDate: Fri Oct 9 02:20:38 2026 +0200
+
+    feat(mainline): checkpoint osprey camera HAL and ISP
+    
+    Preserve the experimental Android HAL, sensor tuning, autofocus,
+    flash, software ISP and video work. Image quality and performance
+    remain limited; this records the current implementation.
+---
+ include/libcamera/internal/camera_lens.h           |   1 +
+ include/libcamera/internal/osprey_flash.h          |  24 ++
+ .../libcamera/internal/software_isp/software_isp.h |   1 +
+ include/libcamera/ipa/softisp.mojom                |   1 +
+ src/android/camera3_hal.cpp                        |  13 +-
+ src/android/camera_capabilities.cpp                |  44 +++-
+ src/android/camera_device.cpp                      | 166 +++++++++++-
+ src/android/camera_device.h                        |   3 +
+ src/android/camera_hal_manager.cpp                 |  23 ++
+ src/android/camera_hal_manager.h                   |   2 +
+ src/android/meson.build                            |  11 +-
+ src/android/mm/generic_camera_buffer.cpp           |  47 +++-
+ src/android/mm/generic_frame_buffer_allocator.cpp  |  29 ++-
+ src/android/yuv/post_processor_yuv.cpp             |   4 +-
+ src/ipa/libipa/camera_sensor_helper.cpp            |  10 +
+ src/ipa/softisp/data/meson.build                   |   1 +
+ src/ipa/softisp/data/s5k3m2.yaml                   |  12 +
+ src/ipa/softisp/softisp.cpp                        |   1 +
+ src/libcamera/base/thread.cpp                      |   4 +
+ src/libcamera/camera_lens.cpp                      |   7 +-
+ src/libcamera/control_ids_draft.yaml               |  13 +
+ src/libcamera/control_serializer.cpp               |  22 +-
+ src/libcamera/pipeline/simple/simple.cpp           | 290 ++++++++++++++++++++-
+ src/libcamera/sensor/camera_sensor_legacy.cpp      |   3 +
+ src/libcamera/sensor/camera_sensor_properties.cpp  |   2 +
+ src/libcamera/software_isp/debayer_cpu.cpp         | 126 ++++++++-
+ src/libcamera/software_isp/debayer_cpu.h           |   8 +
+ src/libcamera/software_isp/meson.build             |   2 +
+ src/libcamera/software_isp/software_isp.cpp        |  17 +-
+ 29 files changed, 809 insertions(+), 78 deletions(-)
+
+diff --git a/include/libcamera/internal/camera_lens.h b/include/libcamera/internal/camera_lens.h
+index f347c5e..035d137 100644
+--- a/include/libcamera/internal/camera_lens.h
++++ b/include/libcamera/internal/camera_lens.h
+@@ -27,6 +27,7 @@ public:
+ 	~CameraLens();
+ 
+ 	int init();
++	void close();
+ 	int setFocusPosition(int32_t position);
+ 
+ 	const std::string &model() const { return model_; }
+diff --git a/include/libcamera/internal/osprey_flash.h b/include/libcamera/internal/osprey_flash.h
+new file mode 100644
+index 0000000..57fa9db
+--- /dev/null
++++ b/include/libcamera/internal/osprey_flash.h
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#pragma once
++#include <cerrno>
++#include <fcntl.h>
++#include <string>
++#include <unistd.h>
++
++inline bool ospreyFlashAvailable(const std::string &id)
++{
++    return id.find("rear-camera@2d") != std::string::npos &&
++        access("/sys/class/leds/osprey:flash/brightness", W_OK) == 0;
++}
++
++inline int ospreyFlashWrite(const char *attribute, bool enabled)
++{
++    const std::string path = std::string("/sys/class/leds/osprey:flash/") + attribute;
++    int fd = open(path.c_str(), O_WRONLY | O_CLOEXEC);
++    if (fd < 0)
++        return -errno;
++    char value = enabled ? (std::string(attribute) == "brightness" ? '3' : '1') : '0';
++    int ret = write(fd, &value, 1) == 1 ? 0 : -errno;
++    close(fd);
++    return ret;
++}
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+index b8b24bb..dc2f2b2 100644
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -101,6 +101,7 @@ private:
+ 	DebayerParams debayerParams_;
+ 	DmaBufAllocator dmaHeap_;
+ 	bool ccmEnabled_;
++	ControlInfoMap ipaControlInfo_;
+ 
+ 	std::unique_ptr<ipa::softisp::IPAProxySoftIsp> ipa_;
+ 	std::deque<FrameBuffer *> queuedInputBuffers_;
+diff --git a/include/libcamera/ipa/softisp.mojom b/include/libcamera/ipa/softisp.mojom
+index 209af1f..308d410 100644
+--- a/include/libcamera/ipa/softisp.mojom
++++ b/include/libcamera/ipa/softisp.mojom
+@@ -9,6 +9,7 @@ module ipa.softisp;
+ import "include/libcamera/ipa/core.mojom";
+ 
+ struct IPAConfigInfo {
++	libcamera.IPACameraSensorInfo sensorInfo;
+ 	libcamera.ControlInfoMap sensorControls;
+ };
+ 
+diff --git a/src/android/camera3_hal.cpp b/src/android/camera3_hal.cpp
+index a5ad237..f7012bb 100644
+--- a/src/android/camera3_hal.cpp
++++ b/src/android/camera3_hal.cpp
+@@ -10,6 +10,7 @@
+ #include <libcamera/base/log.h>
+ 
+ #include "camera_device.h"
++#include <charconv>
+ #include "camera_hal_manager.h"
+ 
+ using namespace libcamera;
+@@ -45,10 +46,16 @@ static int hal_open_legacy([[maybe_unused]] const struct hw_module_t *module,
+ 	return -ENOSYS;
+ }
+ 
+-static int hal_set_torch_mode([[maybe_unused]] const char *camera_id,
+-			      [[maybe_unused]] bool enabled)
++static int hal_set_torch_mode(const char *camera_id, bool enabled)
+ {
+-	return -ENOSYS;
++    if (!camera_id)
++        return -EINVAL;
++    unsigned int id;
++    std::string name(camera_id);
++    auto [end, error] = std::from_chars(name.data(), name.data() + name.size(), id);
++    if (error != std::errc{} || end != name.data() + name.size())
++        return -EINVAL;
++    return CameraHalManager::instance()->setTorchMode(id, enabled);
+ }
+ 
+ /*
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+index 00976f9..3daed09 100644
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "camera_capabilities.h"
++#include "libcamera/internal/osprey_flash.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -45,10 +46,13 @@ namespace {
+ const std::vector<Size> camera3Resolutions = {
+ 	{ 320, 240 },
+ 	{ 640, 480 },
++	{ 1272, 720 },
+ 	{ 1280, 720 },
+ 	{ 1280, 960 },
+ 	{ 1600, 1200 },
+-	{ 1920, 1080 }
++	{ 1920, 1080 },
++	{ 2072, 1560 },
++	{ 4152, 3120 }
+ };
+ 
+ /*
+@@ -502,7 +506,8 @@ int CameraCapabilities::initializeStreamConfigurations()
+ 	 * \todo JPEG - Adjust the maximum available resolution by taking the
+ 	 * JPEG encoder requirements into account (alignment and aspect ratio).
+ 	 */
+-	const Size maxRes = cfg.size;
++	// Leave the RAW debayer border inside the validated full sensor mode.
++	const Size maxRes = cfg.size.boundedTo(Size{4152, 3120});
+ 	LOG(HAL, Debug) << "Maximum supported resolution: " << maxRes;
+ 
+ 	/*
+@@ -852,6 +857,7 @@ int CameraCapabilities::initializeStaticMetadata()
+ 		ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER,
+ 		ANDROID_CONTROL_AE_TARGET_FPS_RANGE,
+ 		ANDROID_CONTROL_AF_MODE,
++		ANDROID_CONTROL_AF_REGIONS,
+ 		ANDROID_CONTROL_AF_TRIGGER,
+ 		ANDROID_CONTROL_AWB_LOCK,
+ 		ANDROID_CONTROL_AWB_MODE,
+@@ -882,6 +888,7 @@ int CameraCapabilities::initializeStaticMetadata()
+ 		ANDROID_CONTROL_AE_STATE,
+ 		ANDROID_CONTROL_AE_TARGET_FPS_RANGE,
+ 		ANDROID_CONTROL_AF_MODE,
++		ANDROID_CONTROL_AF_REGIONS,
+ 		ANDROID_CONTROL_AF_STATE,
+ 		ANDROID_CONTROL_AF_TRIGGER,
+ 		ANDROID_CONTROL_AWB_LOCK,
+@@ -948,6 +955,10 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	std::vector<uint8_t> aeAvailableModes = {
+ 		ANDROID_CONTROL_AE_MODE_ON,
+ 	};
++    if (ospreyFlashAvailable(camera_->id())) {
++        aeAvailableModes.push_back(ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH);
++        aeAvailableModes.push_back(ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH);
++    }
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_AE_AVAILABLE_MODES,
+ 				  aeAvailableModes);
+ 
+@@ -966,6 +977,8 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	std::vector<uint8_t> availableAfModes = {
+ 		ANDROID_CONTROL_AF_MODE_OFF,
+ 	};
++	if (controlsInfo.count(&controls::AfMode))
++		availableAfModes.push_back(ANDROID_CONTROL_AF_MODE_AUTO);
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_AF_AVAILABLE_MODES,
+ 				  availableAfModes);
+ 
+@@ -998,7 +1011,7 @@ int CameraCapabilities::initializeStaticMetadata()
+ 				  availableAwbModes);
+ 
+ 	std::vector<int32_t> availableMaxRegions = {
+-		0, 0, 0,
++		0, 0, controlsInfo.count(&controls::AfWindows) ? 1 : 0,
+ 	};
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_MAX_REGIONS,
+ 				  availableMaxRegions);
+@@ -1006,7 +1019,8 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	std::vector<uint8_t> sceneModesOverride = {
+ 		ANDROID_CONTROL_AE_MODE_ON,
+ 		ANDROID_CONTROL_AWB_MODE_AUTO,
+-		ANDROID_CONTROL_AF_MODE_OFF,
++		static_cast<uint8_t>(controlsInfo.count(&controls::AfMode) ?
++			ANDROID_CONTROL_AF_MODE_AUTO : ANDROID_CONTROL_AF_MODE_OFF),
+ 	};
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_SCENE_MODE_OVERRIDES,
+ 				  sceneModesOverride);
+@@ -1243,7 +1257,7 @@ int CameraCapabilities::initializeStaticMetadata()
+ 		    ANDROID_SYNC_MAX_LATENCY_UNKNOWN);
+ 
+ 	/* Flash static metadata. */
+-	char flashAvailable = ANDROID_FLASH_INFO_AVAILABLE_FALSE;
++	char flashAvailable = ospreyFlashAvailable(camera_->id()) ? ANDROID_FLASH_INFO_AVAILABLE_TRUE : ANDROID_FLASH_INFO_AVAILABLE_FALSE;
+ 	staticMetadata_->addEntry(ANDROID_FLASH_INFO_AVAILABLE,
+ 				  flashAvailable);
+ 
+@@ -1285,7 +1299,12 @@ int CameraCapabilities::initializeStaticMetadata()
+ 	staticMetadata_->addEntry(ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE,
+ 				  hypeFocalDistance);
+ 
+-	float minFocusDistance = 0;
++	/* ponytail: uncalibrated AF lens range, diopter calibration remains. */
++    float minFocusDistance = controlsInfo.count(&controls::AfMode) ? 10.0f : 0.0f;
++    if (controlsInfo.count(&controls::AfMode)) {
++        uint8_t calibration = ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED;
++        staticMetadata_->addEntry(ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION, calibration);
++    }
+ 	staticMetadata_->addEntry(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE,
+ 				  minFocusDistance);
+ 
+@@ -1349,8 +1368,7 @@ int CameraCapabilities::initializeStaticMetadata()
+ 		unsigned int fps =
+ 			static_cast<unsigned int>(floor(1e9 / entry.minFrameDurationNsec));
+ 
+-		if (entry.androidFormat != HAL_PIXEL_FORMAT_BLOB && fps < 30)
+-			continue;
++		/* Advertise real frame rates, including sensors below 30 FPS. */
+ 
+ 		/*
+ 		 * Collect the FPS of the maximum YUV output size to populate
+@@ -1568,7 +1586,8 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+ 	requestTemplate->addEntry(ANDROID_CONTROL_AE_ANTIBANDING_MODE,
+ 				  aeAntibandingMode);
+ 
+-	uint8_t afMode = ANDROID_CONTROL_AF_MODE_OFF;
++	uint8_t afMode = camera_->controls().count(&controls::AfMode) ?
++		ANDROID_CONTROL_AF_MODE_AUTO : ANDROID_CONTROL_AF_MODE_OFF;
+ 	requestTemplate->addEntry(ANDROID_CONTROL_AF_MODE, afMode);
+ 
+ 	uint8_t afTrigger = ANDROID_CONTROL_AF_TRIGGER_IDLE;
+@@ -1587,7 +1606,8 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
+ 	requestTemplate->addEntry(ANDROID_STATISTICS_FACE_DETECT_MODE,
+ 				  faceDetectMode);
+ 
+-	uint8_t noiseReduction = ANDROID_NOISE_REDUCTION_MODE_OFF;
++	uint8_t noiseReduction = camera_->controls().count(&controls::draft::NoiseReductionMode) ?
++        ANDROID_NOISE_REDUCTION_MODE_FAST : ANDROID_NOISE_REDUCTION_MODE_OFF;
+ 	requestTemplate->addEntry(ANDROID_NOISE_REDUCTION_MODE,
+ 				  noiseReduction);
+ 
+@@ -1618,6 +1638,10 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplateStill() const
+ 	if (!stillTemplate)
+ 		return nullptr;
+ 
++    if (camera_->controls().count(&controls::draft::NoiseReductionMode)) {
++        const uint8_t mode = ANDROID_NOISE_REDUCTION_MODE_HIGH_QUALITY;
++        stillTemplate->updateEntry(ANDROID_NOISE_REDUCTION_MODE, mode);
++    }
+ 	return stillTemplate;
+ }
+ 
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index 80ff248..b43e7a6 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -6,6 +6,8 @@
+  */
+ 
+ #include "camera_device.h"
++#include "libcamera/internal/osprey_flash.h"
++#include "camera_hal_manager.h"
+ 
+ #include <algorithm>
+ #include <fstream>
+@@ -377,6 +379,11 @@ int CameraDevice::initialize(const CameraConfigData *cameraConfigData)
+ 		orientation_ = 0;
+ 	}
+ 
++ // The Osprey driver currently supplies a default zero rotation.
++ // An explicit per-device HAL configuration is authoritative.
++ if (cameraConfigData && cameraConfigData->rotation >= 0)
++  orientation_ = cameraConfigData->rotation;
++
+ 	return capabilities_.initialize(camera_, orientation_, facing_);
+ }
+ 
+@@ -392,6 +399,11 @@ int CameraDevice::open(const hw_module_t *hardwareModule)
+ 		return ret;
+ 	}
+ 
++    if (ospreyFlashAvailable(camera_->id())) {
++        ospreyFlashWrite("brightness", false);
++        flashCameraOpen_ = true;
++        CameraHalManager::instance()->torchStatus(id_, TORCH_MODE_STATUS_NOT_AVAILABLE);
++    }
+ 	/* Initialize the hw_device_t in the instance camera3_module_t. */
+ 	camera3Device_.common.tag = HARDWARE_DEVICE_TAG;
+ 	camera3Device_.common.version = CAMERA_DEVICE_API_VERSION_3_3;
+@@ -413,6 +425,11 @@ void CameraDevice::close()
+ 	stop();
+ 
+ 	camera_->release();
++    if (ospreyFlashAvailable(camera_->id())) {
++        ospreyFlashWrite("brightness", false);
++        flashCameraOpen_ = false;
++        CameraHalManager::instance()->torchStatus(id_, TORCH_MODE_STATUS_AVAILABLE_OFF);
++    }
+ }
+ 
+ void CameraDevice::flush()
+@@ -426,6 +443,9 @@ void CameraDevice::flush()
+ 	}
+ 
+ 	camera_->stop();
++    if (ospreyFlashAvailable(camera_->id())) {
++        ospreyFlashWrite("brightness", false);
++    }
+ 
+ 	MutexLocker stateLock(stateMutex_);
+ 	state_ = State::Stopped;
+@@ -705,6 +725,28 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 	}
+ 
+ 	sortCamera3StreamConfigs(streamConfigs, jpegStream);
++	/* Scale smaller NV12 streams with the existing HAL postprocessor.
++	 * SoftISP produces one processed stream, shared by preview and capture.
++	 */
++	if (!streamConfigs.empty() && streamConfigs[0].config.pixelFormat == formats::NV12) {
++		auto &largest = streamConfigs[0];
++		for (size_t i = 1; i < streamConfigs.size();) {
++			auto &candidate = streamConfigs[i];
++			if (candidate.config.pixelFormat != formats::NV12 ||
++			    candidate.config.size.width > largest.config.size.width ||
++			    candidate.config.size.height > largest.config.size.height) {
++				++i;
++				continue;
++			}
++			for (auto stream : candidate.streams) {
++				stream.type = CameraStream::Type::Mapped;
++				stream.stream->usage |= GRALLOC_USAGE_SW_WRITE_OFTEN;
++				largest.streams.push_back(stream);
++			}
++			largest.streams[0].stream->usage |= GRALLOC_USAGE_SW_READ_OFTEN;
++			streamConfigs.erase(streamConfigs.begin() + i);
++		}
++	}
+ 	for (const auto &streamConfig : streamConfigs) {
+ 		config->addConfiguration(streamConfig.config);
+ 
+@@ -732,12 +774,14 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 	case CameraConfiguration::Valid:
+ 		break;
+ 	case CameraConfiguration::Adjusted:
+-		LOG(HAL, Info) << "Camera configuration adjusted";
+-
+-		for (const StreamConfiguration &cfg : *config)
+-			LOG(HAL, Info) << " - " << cfg.toString();
+-
+-		return -EINVAL;
++		if (config->size() != streamConfigs.size())
++			return -EINVAL;
++		for (size_t i = 0; i < config->size(); ++i) {
++			if (config->at(i).size != streamConfigs[i].config.size ||
++			    config->at(i).pixelFormat != streamConfigs[i].config.pixelFormat)
++				return -EINVAL;
++		}
++		break;
+ 	case CameraConfiguration::Invalid:
+ 		LOG(HAL, Info) << "Camera configuration invalid";
+ 		return -EINVAL;
+@@ -806,7 +850,64 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
+ 	/* Translate the Android request settings to libcamera controls. */
+ 	ControlList &controls = descriptor->request_->controls();
+ 	camera_metadata_ro_entry_t entry;
+-	if (settings.getEntry(ANDROID_SCALER_CROP_REGION, &entry)) {
++    if (camera_->controls().count(&controls::draft::OspreyFlashMode)) {
++        int mode = 0;
++        if (settings.getEntry(ANDROID_FLASH_MODE, &entry)) {
++            if (*entry.data.u8 == ANDROID_FLASH_MODE_TORCH)
++                mode = 2;
++            else if (*entry.data.u8 == ANDROID_FLASH_MODE_SINGLE)
++                mode = 1;
++        }
++        if (settings.getEntry(ANDROID_CONTROL_AE_MODE, &entry)) {
++            const uint8_t ae = *entry.data.u8;
++            if (settings.getEntry(ANDROID_CONTROL_CAPTURE_INTENT, &entry) &&
++                *entry.data.u8 == ANDROID_CONTROL_CAPTURE_INTENT_STILL_CAPTURE) {
++                if (ae == ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH)
++                    mode = 1;
++                else if (ae == ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH)
++                    mode = 3;
++            }
++        }
++        controls.set(controls::draft::OspreyFlashMode, mode);
++    }
++    if (camera_->controls().count(&controls::draft::NoiseReductionMode)) {
++        int32_t mode = controls::draft::NoiseReductionModeFast;
++        if (settings.getEntry(ANDROID_NOISE_REDUCTION_MODE, &entry)) {
++            if (entry.count != 1 || *entry.data.u8 > ANDROID_NOISE_REDUCTION_MODE_HIGH_QUALITY)
++                return -EINVAL;
++            mode = *entry.data.u8;
++        }
++        controls.set(controls::draft::NoiseReductionMode, mode);
++    }
++    if (camera_->controls().count(&controls::AfWindows) &&
++        settings.getEntry(ANDROID_CONTROL_AF_REGIONS, &entry) && entry.count >= 5) {
++        const int32_t *area = entry.data.i32;
++        const auto full = camera_->properties().get(properties::PixelArrayArea);
++        if (full && area[4] > 0 && area[0] >= 0 && area[1] >= 0 &&
++            area[2] > area[0] && area[3] > area[1] &&
++            area[2] <= int(full->width) && area[3] <= int(full->height)) {
++            const Rectangle window(area[0], area[1], area[2] - area[0], area[3] - area[1]);
++            controls.set(controls::AfWindows, std::span<const Rectangle>(&window, 1));
++        } else {
++            controls.set(controls::AfWindows, std::span<const Rectangle>{});
++        }
++    }
++    if (camera_->controls().count(&controls::AfMode)) {
++        if (settings.getEntry(ANDROID_CONTROL_AF_MODE, &entry)) {
++            if (*entry.data.u8 != ANDROID_CONTROL_AF_MODE_OFF &&
++                *entry.data.u8 != ANDROID_CONTROL_AF_MODE_AUTO)
++                return -EINVAL;
++            controls.set(controls::AfMode, *entry.data.u8 == ANDROID_CONTROL_AF_MODE_OFF ?
++                controls::AfModeManual : controls::AfModeAuto);
++        }
++        if (settings.getEntry(ANDROID_CONTROL_AF_TRIGGER, &entry)) {
++            if (*entry.data.u8 == ANDROID_CONTROL_AF_TRIGGER_START)
++                controls.set(controls::AfTrigger, controls::AfTriggerStart);
++            else if (*entry.data.u8 == ANDROID_CONTROL_AF_TRIGGER_CANCEL)
++                controls.set(controls::AfTrigger, controls::AfTriggerCancel);
++        }
++    }
++    if (settings.getEntry(ANDROID_SCALER_CROP_REGION, &entry)) {
+ 		const int32_t *data = entry.data.i32;
+ 		Rectangle cropRegion{ data[0], data[1],
+ 				      static_cast<unsigned int>(data[2]),
+@@ -1328,7 +1429,8 @@ void CameraDevice::sendCaptureResults()
+ 		captureResult.num_output_buffers = resultBuffers.size();
+ 		captureResult.output_buffers = resultBuffers.data();
+ 
+-		if (descriptor->status_ == Camera3RequestDescriptor::Status::Success)
++		/* Metadata remains valid when only an output buffer failed. */
++		if (captureResult.result)
+ 			captureResult.partial_result = 1;
+ 
+ 		callbacks_->process_capture_result(callbacks_, &captureResult);
+@@ -1472,6 +1574,9 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AE_LOCK, value);
+ 
+ 	value = ANDROID_CONTROL_AE_MODE_ON;
++    if (settings.getEntry(ANDROID_CONTROL_AE_MODE, &entry) && ospreyFlashAvailable(camera_->id())) {
++        value = *entry.data.u8;
++    }
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AE_MODE, value);
+ 
+ 	if (settings.getEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, &entry))
+@@ -1491,14 +1596,32 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 	value = ANDROID_CONTROL_AE_STATE_CONVERGED;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AE_STATE, value);
+ 
+-	value = ANDROID_CONTROL_AF_MODE_OFF;
++	value = metadata.get(controls::AfMode).value_or(controls::AfModeManual) == controls::AfModeAuto ?
++        ANDROID_CONTROL_AF_MODE_AUTO : ANDROID_CONTROL_AF_MODE_OFF;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AF_MODE, value);
+ 
+ 	value = ANDROID_CONTROL_AF_STATE_INACTIVE;
+-	resultMetadata->addEntry(ANDROID_CONTROL_AF_STATE, value);
++    if (auto state = metadata.get(controls::AfState)) {
++        switch (*state) {
++        case controls::AfStateScanning: value = ANDROID_CONTROL_AF_STATE_ACTIVE_SCAN; break;
++        case controls::AfStateFocused: value = ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED; break;
++        case controls::AfStateFailed: value = ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED; break;
++        default: break;
++        }
++    }
++    resultMetadata->addEntry(ANDROID_CONTROL_AF_STATE, value);
+ 
+ 	value = ANDROID_CONTROL_AF_TRIGGER_IDLE;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AF_TRIGGER, value);
++    if (camera_->controls().count(&controls::AfWindows)) {
++        if (settings.getEntry(ANDROID_CONTROL_AF_REGIONS, &entry))
++            resultMetadata->addEntry(ANDROID_CONTROL_AF_REGIONS, entry.data.i32, entry.count);
++        else {
++            const int32_t region[] = { 0, 0, 0, 0, 0 };
++            resultMetadata->addEntry(ANDROID_CONTROL_AF_REGIONS, region, 5);
++        }
++    }
++
+ 
+ 	value = ANDROID_CONTROL_AWB_MODE_AUTO;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AWB_MODE, value);
+@@ -1510,6 +1633,9 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 	resultMetadata->addEntry(ANDROID_CONTROL_AWB_STATE, value);
+ 
+ 	value = ANDROID_CONTROL_CAPTURE_INTENT_PREVIEW;
++    if (settings.getEntry(ANDROID_CONTROL_CAPTURE_INTENT, &entry)) {
++        value = *entry.data.u8;
++    }
+ 	resultMetadata->addEntry(ANDROID_CONTROL_CAPTURE_INTENT, value);
+ 
+ 	value = ANDROID_CONTROL_EFFECT_MODE_OFF;
+@@ -1524,10 +1650,14 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 	value = ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF;
+ 	resultMetadata->addEntry(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE, value);
+ 
+-	value = ANDROID_FLASH_MODE_OFF;
++    const auto flashMode = descriptor.request_->controls().get(controls::draft::OspreyFlashMode);
++    value = flashMode.value_or(0) == 2 ? ANDROID_FLASH_MODE_TORCH :
++        flashMode.value_or(0) == 1 ? ANDROID_FLASH_MODE_SINGLE : ANDROID_FLASH_MODE_OFF;
+ 	resultMetadata->addEntry(ANDROID_FLASH_MODE, value);
+ 
+-	value = ANDROID_FLASH_STATE_UNAVAILABLE;
++    value = ospreyFlashAvailable(camera_->id()) ?
++        (metadata.get(controls::draft::OspreyFlashFired).value_or(false) ?
++            ANDROID_FLASH_STATE_FIRED : ANDROID_FLASH_STATE_READY) : ANDROID_FLASH_STATE_UNAVAILABLE;
+ 	resultMetadata->addEntry(ANDROID_FLASH_STATE, value);
+ 
+ 	if (settings.getEntry(ANDROID_LENS_APERTURE, &entry))
+@@ -1560,7 +1690,8 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 	value = ANDROID_STATISTICS_SCENE_FLICKER_NONE;
+ 	resultMetadata->addEntry(ANDROID_STATISTICS_SCENE_FLICKER, value);
+ 
+-	value = ANDROID_NOISE_REDUCTION_MODE_OFF;
++	value = descriptor.settings_.getEntry(ANDROID_NOISE_REDUCTION_MODE, &entry) ?
++        *entry.data.u8 : ANDROID_NOISE_REDUCTION_MODE_FAST;
+ 	resultMetadata->addEntry(ANDROID_NOISE_REDUCTION_MODE, value);
+ 
+ 	/* 33.3 msec */
+@@ -1674,3 +1805,12 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
+ 
+ 	return resultMetadata;
+ }
++
++int CameraDevice::setTorchMode(bool enabled)
++{
++    if (!ospreyFlashAvailable(camera_->id()))
++        return -ENOSYS;
++    if (flashCameraOpen_)
++        return -EBUSY;
++    return ospreyFlashWrite("brightness", enabled);
++}
+diff --git a/src/android/camera_device.h b/src/android/camera_device.h
+index 194ca30..6647b9a 100644
+--- a/src/android/camera_device.h
++++ b/src/android/camera_device.h
+@@ -8,6 +8,7 @@
+ #pragma once
+ 
+ #include <map>
++#include <atomic>
+ #include <memory>
+ #include <queue>
+ #include <vector>
+@@ -46,6 +47,7 @@ public:
+ 
+ 	int open(const hw_module_t *hardwareModule);
+ 	void close();
++	int setTorchMode(bool enabled);
+ 	void flush();
+ 
+ 	unsigned int id() const { return id_; }
+@@ -102,6 +104,7 @@ private:
+ 	std::unique_ptr<CameraMetadata> getResultMetadata(
+ 		const Camera3RequestDescriptor &descriptor) const;
+ 
++	std::atomic<bool> flashCameraOpen_ = false;
+ 	unsigned int id_;
+ 	camera3_device_t camera3Device_;
+ 
+diff --git a/src/android/camera_hal_manager.cpp b/src/android/camera_hal_manager.cpp
+index a7a2571..0dcc862 100644
+--- a/src/android/camera_hal_manager.cpp
++++ b/src/android/camera_hal_manager.cpp
+@@ -289,3 +289,26 @@ void CameraHalManager::setCallbacks(const camera_module_callbacks_t *callbacks)
+ 								CAMERA_DEVICE_STATUS_PRESENT);
+ 	}
+ }
++
++int CameraHalManager::setTorchMode(unsigned int id, bool enabled)
++{
++    int ret;
++    {
++        MutexLocker locker(mutex_);
++        CameraDevice *camera = cameraDeviceFromHalId(id);
++        if (!camera)
++            return -EINVAL;
++        ret = camera->setTorchMode(enabled);
++    }
++    if (!ret)
++        torchStatus(id, enabled ? TORCH_MODE_STATUS_AVAILABLE_ON : TORCH_MODE_STATUS_AVAILABLE_OFF);
++    return ret;
++}
++
++void CameraHalManager::torchStatus(unsigned int id, int status)
++{
++    if (callbacks_ && callbacks_->torch_mode_status_change) {
++        std::string name = std::to_string(id);
++        callbacks_->torch_mode_status_change(callbacks_, name.c_str(), status);
++    }
++}
+diff --git a/src/android/camera_hal_manager.h b/src/android/camera_hal_manager.h
+index e2d4eac..4f5ec7e 100644
+--- a/src/android/camera_hal_manager.h
++++ b/src/android/camera_hal_manager.h
+@@ -40,6 +40,8 @@ public:
+ 	unsigned int numCameras() const;
+ 	int getCameraInfo(unsigned int id, struct camera_info *info);
+ 	void setCallbacks(const camera_module_callbacks_t *callbacks);
++	int setTorchMode(unsigned int id, bool enabled);
++	void torchStatus(unsigned int id, int status);
+ 
+ private:
+ 	LIBCAMERA_DISABLE_COPY_AND_MOVE(CameraHalManager)
+diff --git a/src/android/meson.build b/src/android/meson.build
+index 163d845..1efb7c9 100644
+--- a/src/android/meson.build
++++ b/src/android/meson.build
+@@ -12,6 +12,7 @@ android_deps = [
+     dependency('libjpeg', required : get_option('android')),
+     libcamera_private,
+     libyuv_dep,
++    dependency('camera_metadata'),
+ ]
+ 
+ foreach dep : android_deps
+@@ -41,19 +42,9 @@ subdir('cros')
+ subdir('jpeg')
+ subdir('mm')
+ 
+-android_camera_metadata_sources = files([
+-    'metadata/camera_metadata.c',
+-])
+-
+-android_camera_metadata = static_library('camera_metadata',
+-                                         android_camera_metadata_sources,
+-                                         c_args : '-Wno-shadow',
+-                                         include_directories : android_includes)
+-
+ libcamera_hal = shared_library('libcamera-hal',
+                                android_hal_sources,
+                                name_prefix : '',
+-                               link_with : android_camera_metadata,
+                                install : true,
+                                cpp_args : android_cpp_args,
+                                include_directories : android_includes,
+diff --git a/src/android/mm/generic_camera_buffer.cpp b/src/android/mm/generic_camera_buffer.cpp
+index 4aeb254..23e0931 100644
+--- a/src/android/mm/generic_camera_buffer.cpp
++++ b/src/android/mm/generic_camera_buffer.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "../camera_buffer.h"
+ 
++#include <cros_gralloc_handle.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
+ 
+@@ -41,6 +42,7 @@ public:
+ 
+ private:
+ 	struct PlaneInfo {
++		int fd;
+ 		unsigned int stride;
+ 		unsigned int offset;
+ 		unsigned int size;
+@@ -70,6 +72,26 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 		return;
+ 	}
+ 
++ // Minigbm may duplicate plane fds and append a metadata fd.
++ const auto *h = reinterpret_cast<const cros_gralloc_handle *>(camera3Buffer);
++ if (sizeof(native_handle_t) + (camera3Buffer->numFds + camera3Buffer->numInts) * sizeof(int) == sizeof(*h) && h->magic == 0xABCDDCBA) {
++  if (h->num_planes != info.numPlanes() || h->num_planes > DRV_MAX_PLANES || camera3Buffer->numFds < static_cast<int>(h->num_planes)) {
++   error_ = -EINVAL;
++   return;
++  }
++  for (unsigned int i = 0; i < h->num_planes; ++i) {
++   off_t length = lseek(h->fds[i], 0, SEEK_END);
++   if (length < 0 || static_cast<uint64_t>(h->offsets[i]) + h->sizes[i] > static_cast<uint64_t>(length)) {
++    error_ = -EINVAL;
++    return;
++   }
++   planeInfo_.push_back({ h->fds[i], h->strides[i], h->offsets[i], h->sizes[i] });
++  }
++  fd_ = h->fds[0];
++  bufferLength_ = lseek(fd_, 0, SEEK_END);
++  return;
++ }
++
+ 	/*
+ 	 * As Android doesn't offer an API to query buffer layouts, assume for
+ 	 * now that the buffer is backed by a single dmabuf, with planes being
+@@ -108,6 +130,7 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 	for (unsigned int i = 0; i < numPlanes; ++i) {
+ 		const unsigned int planeSize = info.planeSize(size, i);
+ 
++		planeInfo_[i].fd = fd_;
+ 		planeInfo_[i].stride = info.stride(size.width, i, 1u);
+ 		planeInfo_[i].offset = offset;
+ 		planeInfo_[i].size = planeSize;
+@@ -179,19 +202,17 @@ void CameraBuffer::Private::map()
+ 	ASSERT(fd_ != -1);
+ 	ASSERT(bufferLength_ >= 0);
+ 
+-	void *address = mmap(nullptr, bufferLength_, flags_, MAP_SHARED, fd_, 0);
+-	if (address == MAP_FAILED) {
+-		error_ = -errno;
+-		LOG(HAL, Error) << "Failed to mmap plane";
+-		return;
+-	}
+-	maps_.emplace_back(static_cast<uint8_t *>(address), bufferLength_);
+-
+-	planes_.reserve(planeInfo_.size());
+-	for (const auto &info : planeInfo_) {
+-		planes_.emplace_back(
+-			static_cast<uint8_t *>(address) + info.offset, info.size);
+-	}
++ for (const auto &info : planeInfo_) {
++  size_t length = static_cast<size_t>(info.offset) + info.size;
++  void *address = mmap(nullptr, length, flags_, MAP_SHARED, info.fd, 0);
++  if (address == MAP_FAILED) {
++   error_ = -errno;
++   LOG(HAL, Error) << "Failed to mmap plane";
++   return;
++  }
++  maps_.emplace_back(static_cast<uint8_t *>(address), length);
++  planes_.emplace_back(static_cast<uint8_t *>(address) + info.offset, info.size);
++ }
+ 
+ 	mapped_ = true;
+ }
+diff --git a/src/android/mm/generic_frame_buffer_allocator.cpp b/src/android/mm/generic_frame_buffer_allocator.cpp
+index c23d24e..eb5e5a0 100644
+--- a/src/android/mm/generic_frame_buffer_allocator.cpp
++++ b/src/android/mm/generic_frame_buffer_allocator.cpp
+@@ -5,6 +5,7 @@
+  * Allocate FrameBuffer using gralloc API
+  */
+ 
++#include <cros_gralloc_handle.h>
+ #include <dlfcn.h>
+ #include <memory>
+ #include <vector>
+@@ -76,8 +77,9 @@ public:
+ 		  hardwareModule_(nullptr),
+ 		  allocDevice_(nullptr)
+ 	{
+-		hw_get_module(GRALLOC_HARDWARE_MODULE_ID, &hardwareModule_);
+-		ASSERT(hardwareModule_);
++		int ret = hw_get_module(GRALLOC_HARDWARE_MODULE_ID, &hardwareModule_);
++		if (ret || !hardwareModule_)
++			LOG(HAL, Error) << "Cannot load gralloc module: " << ret;
+ 	}
+ 
+ 	~Private() override;
+@@ -95,7 +97,8 @@ PlatformFrameBufferAllocator::Private::~Private()
+ {
+ 	if (allocDevice_)
+ 		gralloc_close(allocDevice_);
+-	dlclose(hardwareModule_->dso);
++	if (hardwareModule_)
++		dlclose(hardwareModule_->dso);
+ }
+ 
+ std::unique_ptr<HALFrameBuffer>
+@@ -103,10 +106,13 @@ PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
+ 						const libcamera::Size &size,
+ 						uint32_t usage)
+ {
++	if (!hardwareModule_)
++		return nullptr;
++
+ 	if (!allocDevice_) {
+ 		int ret = gralloc_open(hardwareModule_, &allocDevice_);
+-		if (ret) {
+-			LOG(HAL, Fatal) << "gralloc_open() failed: " << ret;
++		if (ret || !allocDevice_) {
++			LOG(HAL, Error) << "gralloc_open() failed: " << ret;
+ 			return nullptr;
+ 		}
+ 	}
+@@ -135,9 +141,16 @@ PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
+ 	for (auto [i, plane] : utils::enumerate(planes)) {
+ 		const size_t planeSize = info.planeSize(size.height, i, stride);
+ 
+-		plane.fd = fd;
+-		plane.offset = offset;
+-		plane.length = planeSize;
++		const auto *h = reinterpret_cast<const cros_gralloc_handle *>(handle);
++        if (sizeof(native_handle_t) + (handle->numFds + handle->numInts) * sizeof(int) == sizeof(*h) && h->magic == 0xABCDDCBA && h->num_planes == planes.size()) {
++            plane.fd = SharedFD{h->fds[i]};
++            plane.offset = h->offsets[i];
++            plane.length = h->sizes[i];
++        } else {
++            plane.fd = fd;
++            plane.offset = offset;
++            plane.length = planeSize;
++        }
+ 		offset += planeSize;
+ 	}
+ 
+diff --git a/src/android/yuv/post_processor_yuv.cpp b/src/android/yuv/post_processor_yuv.cpp
+index c998807..69758e3 100644
+--- a/src/android/yuv/post_processor_yuv.cpp
++++ b/src/android/yuv/post_processor_yuv.cpp
+@@ -72,9 +72,9 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 				    sourceStride_[1],
+ 				    sourceSize_.width, sourceSize_.height,
+ 				    destination->plane(0).data(),
+-				    destinationStride_[0],
++				    destination->stride(0),
+ 				    destination->plane(1).data(),
+-				    destinationStride_[1],
++				    destination->stride(1),
+ 				    destinationSize_.width,
+ 				    destinationSize_.height,
+ 				    libyuv::FilterMode::kFilterBilinear);
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index 359040e..9fd3bc6 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -915,6 +915,16 @@ REGISTER_CAMERA_SENSOR_HELPER("vd56g3", CameraSensorHelperVd56g3)
+ 
+ #endif /* __DOXYGEN__ */
+ 
++/* The Osprey V4L2 driver exposes gain in integer 1x units (not raw Q5). */
++class CameraSensorHelperS5k3m2 : public CameraSensorHelper
++{
++public:
++ CameraSensorHelperS5k3m2() { gain_ = AnalogueGainLinear{ 1, 0, 0, 1 }; }
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5k3m2", CameraSensorHelperS5k3m2)
++using CameraSensorHelperS5k5e2 = CameraSensorHelperS5k3m2;
++REGISTER_CAMERA_SENSOR_HELPER("s5k5e2", CameraSensorHelperS5k5e2)
++
+ } /* namespace ipa */
+ 
+ } /* namespace libcamera */
+diff --git a/src/ipa/softisp/data/meson.build b/src/ipa/softisp/data/meson.build
+index fd9aa0f..f8a7c81 100644
+--- a/src/ipa/softisp/data/meson.build
++++ b/src/ipa/softisp/data/meson.build
+@@ -2,6 +2,7 @@
+ 
+ conf_files = files([
+     'uncalibrated.yaml',
++    's5k3m2.yaml',
+ ])
+ 
+ # The install_dir must match the name from the IPAModuleInfo
+diff --git a/src/ipa/softisp/data/s5k3m2.yaml b/src/ipa/softisp/data/s5k3m2.yaml
+new file mode 100644
+index 0000000..f7c74e4
+--- /dev/null
++++ b/src/ipa/softisp/data/s5k3m2.yaml
+@@ -0,0 +1,12 @@
++# SPDX-License-Identifier: CC0-1.0
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++      # Dark RAW10 median 1 at 1x/8x gain; represented in 16-bit units.
++      blackLevel: 64
++  - Awb:
++  - Adjust:
++  - Agc:
++...
+diff --git a/src/ipa/softisp/softisp.cpp b/src/ipa/softisp/softisp.cpp
+index 8acfcd1..3de0508 100644
+--- a/src/ipa/softisp/softisp.cpp
++++ b/src/ipa/softisp/softisp.cpp
+@@ -186,6 +186,7 @@ int IPASoftIsp::init(const IPASettings &settings,
+ 
+ int IPASoftIsp::configure(const IPAConfigInfo &configInfo, ControlInfoMap *ipaControls)
+ {
++	context_.sensorInfo = configInfo.sensorInfo;
+ 	context_.sensorControls = configInfo.sensorControls;
+ 
+ 	/* Clear the IPA context before the streaming session. */
+diff --git a/src/libcamera/base/thread.cpp b/src/libcamera/base/thread.cpp
+index b204355..aacceb3 100644
+--- a/src/libcamera/base/thread.cpp
++++ b/src/libcamera/base/thread.cpp
+@@ -462,7 +462,11 @@ void Thread::setThreadAffinityInternal()
+ 		return;
+ 
+ 	const cpu_set_t &cpuset = data_->cpuset_.value();
++	#ifdef __BIONIC__
++	sched_setaffinity(pthread_gettid_np(thread_.native_handle()), sizeof(cpuset), &cpuset);
++#else
+ 	pthread_setaffinity_np(thread_.native_handle(), sizeof(cpuset), &cpuset);
++#endif
+ }
+ 
+ /**
+diff --git a/src/libcamera/camera_lens.cpp b/src/libcamera/camera_lens.cpp
+index ccc2a6a..75a5644 100644
+--- a/src/libcamera/camera_lens.cpp
++++ b/src/libcamera/camera_lens.cpp
+@@ -45,11 +45,16 @@ CameraLens::CameraLens(const MediaEntity *entity)
+  */
+ CameraLens::~CameraLens() = default;
+ 
++void CameraLens::close()
++{
++	subdev_.reset();
++}
++
+ /**
+  * \brief Initialize the camera lens instance
+  *
+  * This function performs the initialisation steps of the CameraLens that may
+- * fail. It shall be called once and only once after constructing the instance.
++ * fail. Call once after constructing the instance or after close().
+  *
+  * \return 0 on success or a negative error code otherwise
+  */
+diff --git a/src/libcamera/control_ids_draft.yaml b/src/libcamera/control_ids_draft.yaml
+index 03309ee..5faee3e 100644
+--- a/src/libcamera/control_ids_draft.yaml
++++ b/src/libcamera/control_ids_draft.yaml
+@@ -294,4 +294,17 @@ controls:
+         Currently identical to ANDROID_STATISTICS_FACE_IDS.
+       size: [n]
+ 
++  - OspreyFlashMode:
++      type: int32_t
++      direction: in
++      description: |
++        Experimental SKY81296 mode: 0 off, 1 single flash, 2 torch, 3 auto.
++        Only advertised on the Osprey rear camera with a writable flash LED.
++
++  - OspreyFlashFired:
++      type: bool
++      direction: out
++      description: |
++        True when the selected frame was captured within the flash interval.
++
+ ...
+diff --git a/src/libcamera/control_serializer.cpp b/src/libcamera/control_serializer.cpp
+index ed962d3..7ddf013 100644
+--- a/src/libcamera/control_serializer.cpp
++++ b/src/libcamera/control_serializer.cpp
+@@ -421,8 +421,10 @@ ControlValue ControlSerializer::loadControlValue(ByteStreamBuffer &buffer,
+ template<>
+ ControlInfoMap ControlSerializer::deserialize<ControlInfoMap>(ByteStreamBuffer &buffer)
+ {
+-	const struct ipa_controls_header *hdr = buffer.read<decltype(*hdr)>();
+-	if (!hdr) {
++	/* IPC packets need not align structures on ARM32. */
++	struct ipa_controls_header header;
++	const auto *hdr = &header;
++	if (buffer.read(&header)) {
+ 		LOG(Serializer, Error) << "Out of data";
+ 		return {};
+ 	}
+@@ -477,8 +479,9 @@ ControlInfoMap ControlSerializer::deserialize<ControlInfoMap>(ByteStreamBuffer &
+ 
+ 	ControlInfoMap::Map ctrls;
+ 	for (unsigned int i = 0; i < hdr->entries; ++i) {
+-		const auto *entry = entries.read<const ipa_control_info_entry>();
+-		if (!entry) {
++		struct ipa_control_info_entry storage;
++		const auto *entry = &storage;
++		if (entries.read(&storage)) {
+ 			LOG(Serializer, Error) << "Out of data";
+ 			return {};
+ 		}
+@@ -566,8 +569,10 @@ ControlInfoMap ControlSerializer::deserialize<ControlInfoMap>(ByteStreamBuffer &
+ template<>
+ ControlList ControlSerializer::deserialize<ControlList>(ByteStreamBuffer &buffer)
+ {
+-	const struct ipa_controls_header *hdr = buffer.read<decltype(*hdr)>();
+-	if (!hdr) {
++	/* IPC packets need not align structures on ARM32. */
++	struct ipa_controls_header header;
++	const auto *hdr = &header;
++	if (buffer.read(&header)) {
+ 		LOG(Serializer, Error) << "Out of data";
+ 		return {};
+ 	}
+@@ -639,8 +644,9 @@ ControlList ControlSerializer::deserialize<ControlList>(ByteStreamBuffer &buffer
+ 	ControlList ctrls(*idMap);
+ 
+ 	for (unsigned int i = 0; i < hdr->entries; ++i) {
+-		auto *list_entry = entries.read<const ipa_control_list_entry>();
+-		if (!list_entry) {
++		struct ipa_control_list_entry storage;
++		const auto *list_entry = &storage;
++		if (entries.read(&storage)) {
+ 			LOG(Serializer, Error) << "Out of data";
+ 			return {};
+ 		}
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 35c29ce..04cedcb 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -29,12 +29,17 @@
+ #include <libcamera/color_space.h>
+ #include <libcamera/control_ids.h>
+ #include <libcamera/geometry.h>
++#include <libcamera/formats.h>
+ #include <libcamera/pixel_format.h>
+ #include <libcamera/stream.h>
+ 
+ #include "libcamera/internal/camera.h"
+ #include "libcamera/internal/camera_manager.h"
+ #include "libcamera/internal/camera_sensor.h"
++#include "libcamera/internal/camera_lens.h"
++#include "libcamera/internal/mapped_framebuffer.h"
++#include "libcamera/internal/osprey_flash.h"
++#include <time.h>
+ #include "libcamera/internal/camera_sensor_properties.h"
+ #include "libcamera/internal/converter.h"
+ #include "libcamera/internal/delayed_controls.h"
+@@ -198,6 +203,7 @@ struct SimpleFrameInfo {
+ 	Request *request;
+ 	bool metadataRequired;
+ 	bool metadataProcessed;
++	ControlList sensorControls;
+ };
+ 
+ class SimpleFrames
+@@ -360,6 +366,21 @@ public:
+ 	std::unique_ptr<Converter> converter_;
+ 	std::unique_ptr<SoftwareIsp> swIsp_;
+ 	SimpleFrames frameInfo_;
++	void addFocusControls();
++	void focusControls(const ControlList &controls);
++	Rectangle focusWindow_;
++    uint32_t flashSequence_ = UINT32_MAX;
++    uint64_t flashStart_ = 0;
++    bool flashTorch_ = false;
++	int focusMode_ = controls::AfModeAuto;
++	int focusState_ = controls::AfStateIdle;
++	int focusScanPosition_ = -1;
++	uint64_t focusValidAfter_ = 0;
++    int focusStep_ = 64;
++    int focusEnd_ = 480;
++    bool focusSettling_ = false;
++	int focusBestPosition_ = 0;
++	double focusBestScore_ = -1;
+ 
+ private:
+ 	void tryPipeline(unsigned int code, const Size &size);
+@@ -368,6 +389,9 @@ private:
+ 	void tryCompleteRequest(Request *request);
+ 	void conversionInputDone(FrameBuffer *buffer);
+ 	void conversionOutputDone(FrameBuffer *buffer);
++	void focusBuffer(FrameBuffer *buffer);
++
++
+ 
+ 	void ispStatsReady(uint32_t frame, uint32_t bufferId);
+ 	void metadataReady(uint32_t frame, const ControlList &metadata);
+@@ -662,6 +686,7 @@ int SimpleCameraData::init()
+ 			formats_[fmt].push_back(&config);
+ 	}
+ 
++	addFocusControls();
+ 	properties_ = sensor_->properties();
+ 
+ 	/* Find the first subdev that can generate a frame start signal, if any. */
+@@ -939,6 +964,68 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 		}
+ 	}
+ 
++    if (request && !rawStream_ && ospreyFlashAvailable(sensor_->id())) {
++        const int mode = request->controls().get(controls::draft::OspreyFlashMode).value_or(0);
++        bool autoFlash = false;
++        if (mode == 3) {
++            const uint32_t ids[] = {V4L2_CID_EXPOSURE, V4L2_CID_ANALOGUE_GAIN};
++            const ControlList values = sensor_->getControls(ids);
++            IPACameraSensorInfo info;
++            if (values.contains(V4L2_CID_EXPOSURE) && values.contains(V4L2_CID_ANALOGUE_GAIN) &&
++                !sensor_->sensorInfo(&info) && info.pixelRate) {
++                const double exposureUs = values.get(V4L2_CID_EXPOSURE).get<int32_t>() *
++                    double(info.minLineLength) * 1000000.0 / info.pixelRate;
++                // S5K3M2 analogue gain is Q5. ponytail: initial 40 ms exposure-load
++                // cutoff; tune against dark/bright scenes before adding a preflash AE loop.
++                const double gain = values.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>() / 32.0;
++                autoFlash = exposureUs * gain > 40000.0;
++            }
++        }
++        if (mode == 1 || autoFlash) {
++            if (flashSequence_ != request->sequence()) {
++                flashSequence_ = request->sequence();
++                flashTorch_ = false;
++                ospreyFlashWrite("brightness", false);
++                struct timespec now;
++                clock_gettime(CLOCK_MONOTONIC, &now);
++                flashStart_ = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec;
++                if (ospreyFlashWrite("flash_strobe", true)) {
++                    flashStart_ = 0;
++                }
++                LOG(SimplePipeline, Info) << "Osprey flash trigger sequence="
++                    << request->sequence() << " started=" << flashStart_;
++            }
++            const uint64_t timestamp = buffer->metadata().timestamp;
++            // Free-running internal buffers may predate the trigger. Discard
++            // them, leaving this request at the head of the conversion queue.
++            // ponytail: fixed 100 ms settle; use sensor frame-sync for shorter pulses.
++            struct timespec now;
++            clock_gettime(CLOCK_MONOTONIC, &now);
++            const uint64_t nowNs = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec;
++            // A broken sensor timestamp must not keep a capture queued forever.
++            if (flashStart_ && timestamp < flashStart_ + 100000000ULL &&
++                nowNs < flashStart_ + 700000000ULL) {
++                video_->queueBuffer(buffer);
++                return;
++            }
++            const bool fired = flashStart_ && timestamp >= flashStart_ + 100000000ULL &&
++                timestamp < flashStart_ + 700000000ULL;
++            request->_d()->metadata().set(controls::draft::OspreyFlashFired, fired);
++            LOG(SimplePipeline, Info) << "Osprey flash frame sequence="
++                << request->sequence() << " timestamp=" << timestamp
++                << " fired=" << fired;
++            ospreyFlashWrite("flash_strobe", false);
++            flashStart_ = 0;
++        } else {
++            const bool torch = mode == 2;
++            if (torch != flashTorch_) {
++                if (!ospreyFlashWrite("brightness", torch))
++                    flashTorch_ = torch;
++            }
++            request->_d()->metadata().set(controls::draft::OspreyFlashFired, flashTorch_);
++        }
++    }
++
+ 	if (request)
+ 		request->_d()->metadata().set(controls::SensorTimestamp,
+ 					      buffer->metadata().timestamp);
+@@ -957,7 +1044,17 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 
+ 		if (converter_)
+ 			converter_->queueBuffers(buffer, conversionQueue_.front().outputs);
+-		else
++		else {
++			SimpleFrameInfo *info = frameInfo_.find(request->sequence());
++			ASSERT(info);
++			// Request sequence differs from the free-running sensor sequence.
++			if (frameStartEmitter_) {
++				info->sensorControls = delayedCtrls_->get(buffer->metadata().sequence);
++			} else {
++				// Without frame-start events, controls are applied directly, not queued by sensor frame.
++				const uint32_t ids[] = { V4L2_CID_EXPOSURE, V4L2_CID_ANALOGUE_GAIN };
++				info->sensorControls = sensor_->getControls(ids);
++			}
+ 			/*
+ 			 * request->sequence() cannot be retrieved from `buffer' inside
+ 			 * queueBuffers because unique_ptr's make buffer->request() invalid
+@@ -965,6 +1062,7 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
+ 			 */
+ 			swIsp_->queueBuffers(request->sequence(), buffer,
+ 					     conversionQueue_.front().outputs);
++		}
+ 
+ 		conversionQueue_.pop();
+ 		return;
+@@ -1014,20 +1112,169 @@ void SimpleCameraData::conversionInputDone(FrameBuffer *buffer)
+ 	}
+ }
+ 
++/* ponytail: one AF region and single scan; continuous AF requires scene-change
++ * detection and calibrated lens limits. */
++void SimpleCameraData::addFocusControls()
++{
++    ControlInfoMap::Map map(controlInfo_.begin(), controlInfo_.end());
++    if (sensor_->model() == "s5k3m2" || sensor_->model() == "s5k5e2") {
++        const ControlValue modes[] = { int32_t(controls::draft::NoiseReductionModeOff),
++            int32_t(controls::draft::NoiseReductionModeFast),
++            int32_t(controls::draft::NoiseReductionModeHighQuality) };
++        map[&controls::draft::NoiseReductionMode] = ControlInfo(modes, int32_t(controls::draft::NoiseReductionModeFast));
++    }
++    if (ospreyFlashAvailable(sensor_->id())) {
++        map[&controls::draft::OspreyFlashMode] = ControlInfo(0, 3, 0);
++    }
++    if (sensor_->model() == "s5k3m2" && sensor_->focusLens()) {
++        map[&controls::AfMode] = ControlInfo(controls::AfModeManual, controls::AfModeAuto);
++        map[&controls::AfWindows] = ControlInfo(Rectangle{}, Rectangle(sensor_->resolution()));
++        map[&controls::AfTrigger] = ControlInfo(controls::AfTriggerStart, controls::AfTriggerCancel);
++    }
++    controlInfo_ = ControlInfoMap(std::move(map), controls::controls);
++}
++
++void SimpleCameraData::focusControls(const ControlList &ctrls)
++{
++    if (sensor_->model() != "s5k3m2" || !sensor_->focusLens())
++        return;
++    if (auto windows = ctrls.get(controls::AfWindows))
++        focusWindow_ = windows->empty() ? Rectangle{} : (*windows)[0];
++    if (auto mode = ctrls.get(controls::AfMode)) {
++        if (*mode != focusMode_) {
++            focusMode_ = *mode;
++            focusScanPosition_ = -1;
++            focusState_ = controls::AfStateIdle;
++        }
++    }
++    if (auto trigger = ctrls.get(controls::AfTrigger)) {
++        if (*trigger == controls::AfTriggerCancel) {
++            focusScanPosition_ = -1;
++            focusState_ = controls::AfStateIdle;
++        } else if (focusMode_ == controls::AfModeAuto && focusScanPosition_ < 0) {
++            if (sensor_->focusLens()->setFocusPosition(0)) {
++                focusState_ = controls::AfStateFailed;
++                return;
++            }
++            focusScanPosition_ = 0;
++            focusBestPosition_ = 0;
++            focusBestScore_ = -1;
++            focusStep_ = 64;
++            focusEnd_ = 480;
++            focusSettling_ = false;
++            timespec now;
++            clock_gettime(CLOCK_MONOTONIC, &now);
++            focusValidAfter_ = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec + 150000000ULL;
++            focusState_ = controls::AfStateScanning;
++        }
++    }
++}
++
++void SimpleCameraData::focusBuffer(FrameBuffer *buffer)
++{
++    if (focusScanPosition_ < 0)
++        return;
++    const StreamConfiguration &cfg = streams_[0].configuration();
++    if (cfg.pixelFormat != formats::NV12 ||
++        !buffer->request() || buffer->request()->findBuffer(&streams_[0]) != buffer)
++        return;
++    // Use capture time, not processing time: queued frames predate the lens move.
++    timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    const uint64_t nowNs = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec;
++    if (buffer->metadata().timestamp < focusValidAfter_) {
++        if (nowNs > focusValidAfter_ + 2000000000ULL) {
++            focusScanPosition_ = -1;
++            focusState_ = controls::AfStateFailed;
++        }
++        return;
++    }
++    if (focusSettling_) {
++        focusScanPosition_ = -1;
++        focusState_ = focusBestScore_ > 0 ? controls::AfStateFocused : controls::AfStateFailed;
++        LOG(SimplePipeline, Info) << "Osprey focus selected " << focusBestPosition_;
++        return;
++    }
++    MappedFrameBuffer map(buffer, MappedFrameBuffer::MapFlag::Read);
++    if (!map.isValid() || map.planes().empty() ||
++        map.planes()[0].size() < cfg.stride * cfg.size.height)
++        return;
++    const auto y = map.planes()[0];
++    double gradient = 0, light = 0;
++    unsigned int count = 0;
++    unsigned int left = cfg.size.width / 4, top = cfg.size.height / 4;
++    unsigned int right = cfg.size.width * 3 / 4, bottom = cfg.size.height * 3 / 4;
++    if (focusWindow_.width && focusWindow_.height) {
++        const Size full = sensor_->resolution();
++        left = std::clamp<unsigned int>(focusWindow_.x * cfg.size.width / full.width, 2, cfg.size.width - 3);
++        right = std::clamp<unsigned int>((focusWindow_.x + focusWindow_.width) * cfg.size.width / full.width, left + 1, cfg.size.width - 2);
++        top = std::clamp<unsigned int>(focusWindow_.y * cfg.size.height / full.height, 2, cfg.size.height - 3);
++        bottom = std::clamp<unsigned int>((focusWindow_.y + focusWindow_.height) * cfg.size.height / full.height, top + 1, cfg.size.height - 2);
++    }
++    for (unsigned int row = top; row < bottom; row += 8) {
++        for (unsigned int col = left; col < right; col += 8) {
++            const unsigned int i = row * cfg.stride + col;
++            const int dx = int(y[i + 2]) - int(y[i - 2]);
++            const int dy = int(y[i + 2 * cfg.stride]) - int(y[i - 2 * cfg.stride]);
++            gradient += dx * dx + dy * dy;
++            light += y[i];
++            ++count;
++        }
++    }
++    const double score = gradient * count / std::max(1.0, light * light);
++    LOG(SimplePipeline, Info) << "Osprey focus position " << focusScanPosition_
++                             << " contrast " << score;
++    if (score > focusBestScore_) {
++        focusBestScore_ = score;
++        focusBestPosition_ = focusScanPosition_;
++    }
++    CameraLens *lens = sensor_->focusLens();
++    if (focusScanPosition_ >= focusEnd_) {
++        if (focusStep_ == 64) {
++            // Refine around the coarse maximum instead of scanning every position.
++            focusScanPosition_ = std::max(0, focusBestPosition_ - 48);
++            focusEnd_ = std::min(480, focusBestPosition_ + 48);
++            focusStep_ = 16;
++            focusBestScore_ = -1;
++        } else {
++            focusScanPosition_ = focusBestPosition_;
++            focusSettling_ = true;
++        }
++    } else {
++        focusScanPosition_ = std::min(focusScanPosition_ + focusStep_, focusEnd_);
++    }
++    if (lens->setFocusPosition(focusScanPosition_)) {
++        focusScanPosition_ = -1;
++        focusState_ = controls::AfStateFailed;
++        return;
++    }
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    // ponytail: conservative 150 ms settle; calibrate against moving scenes later.
++    focusValidAfter_ = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec + 150000000ULL;
++}
++
+ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
+ {
++	focusBuffer(buffer);
+ 	SimplePipelineHandler *pipe = SimpleCameraData::pipe();
+ 
+ 	/* Complete the buffer and the request. */
+ 	Request *request = buffer->request();
++	if (sensor_->model() == "s5k3m2" && sensor_->focusLens())
++		{
++		request->_d()->metadata().set(controls::AfState, focusState_);
++		request->_d()->metadata().set(controls::AfMode, focusMode_);
++	}
+ 	if (pipe->completeBuffer(request, buffer))
+ 		tryCompleteRequest(request);
+ }
+ 
+ void SimpleCameraData::ispStatsReady(uint32_t frame, uint32_t bufferId)
+ {
+-	swIsp_->processStats(frame, bufferId,
+-			     delayedCtrls_->get(frame));
++	SimpleFrameInfo *info = frameInfo_.find(frame);
++	if (!info)
++		return;
++	swIsp_->processStats(frame, bufferId, info->sensorControls);
+ }
+ 
+ void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata)
+@@ -1604,8 +1851,14 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 		return data->converter_->configure(inputCfg, outputCfgs);
+ 	} else {
+ 		ipa::softisp::IPAConfigInfo configInfo;
++		ret = data->sensor_->sensorInfo(&configInfo.sensorInfo);
++		if (ret)
++			return ret;
+ 		configInfo.sensorControls = data->sensor_->controls();
+-		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
++		ret = data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
++		if (!ret)
++			data->addFocusControls();
++		return ret;
+ 	}
+ }
+ 
+@@ -1630,6 +1883,10 @@ int SimplePipelineHandler::exportFrameBuffers(Camera *camera, Stream *stream,
+ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlList *controls)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
++    data->flashSequence_ = UINT32_MAX;
++    data->flashStart_ = 0;
++    data->flashTorch_ = false;
++
+ 	V4L2VideoDevice *video = data->video_;
+ 	V4L2Subdevice *frameStartEmitter = data->frameStartEmitter_;
+ 	int ret;
+@@ -1681,6 +1938,7 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 		return ret;
+ 	}
+ 
++
+ 	if (data->useConversion_) {
+ 		if (data->converter_)
+ 			ret = data->converter_->start();
+@@ -1700,6 +1958,26 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 				video->queueBuffer(buffer.get());
+ 	}
+ 
++	data->focusWindow_ = {};
++	data->focusMode_ = controls::AfModeAuto;
++	data->focusState_ = controls::AfStateIdle;
++	data->focusScanPosition_ = -1;
++    if (data->sensor_->model() == "s5k3m2" && data->sensor_->focusLens()) {
++        if (!data->sensor_->focusLens()->init() &&
++            !data->sensor_->focusLens()->setFocusPosition(0)) {
++            data->focusScanPosition_ = 0;
++            data->focusBestPosition_ = 0;
++            data->focusBestScore_ = -1;
++            data->focusStep_ = 64;
++            data->focusEnd_ = 480;
++            data->focusSettling_ = false;
++            timespec now;
++            clock_gettime(CLOCK_MONOTONIC, &now);
++            data->focusValidAfter_ = uint64_t(now.tv_sec) * 1000000000ULL + now.tv_nsec + 1000000000ULL;
++            data->focusState_ = controls::AfStateScanning;
++        }
++    }
++
+ 	return 0;
+ }
+ 
+@@ -1722,6 +2000,9 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ 			data->swIsp_->stop();
+ 	}
+ 
++	if (data->sensor_->model() == "s5k3m2" && data->sensor_->focusLens()) {
++		data->sensor_->focusLens()->close();
++	}
+ 	video->streamOff();
+ 	video->releaseBuffers();
+ 
+@@ -1737,6 +2018,7 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
++	data->focusControls(request->controls());
+ 	int ret;
+ 
+ 	std::map<const Stream *, FrameBuffer *> buffers;
+diff --git a/src/libcamera/sensor/camera_sensor_legacy.cpp b/src/libcamera/sensor/camera_sensor_legacy.cpp
+index bbe3f2e..6d81e12 100644
+--- a/src/libcamera/sensor/camera_sensor_legacy.cpp
++++ b/src/libcamera/sensor/camera_sensor_legacy.cpp
+@@ -675,6 +675,9 @@ int CameraSensorLegacy::discoverAncillaryDevices()
+ 		switch (ancillary->function()) {
+ 		case MEDIA_ENT_F_LENS:
+ 			focusLens_ = std::make_unique<CameraLens>(ancillary);
++			/* Osprey VCM responds only with the sensor power sequence active. */
++			if (model_ == "s5k3m2")
++				break;
+ 			ret = focusLens_->init();
+ 			if (ret) {
+ 				LOG(CameraSensor, Error)
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index 20cfd0b..2206ce0 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -81,6 +81,8 @@ LOG_DEFINE_CATEGORY(CameraSensorProperties)
+ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sensor)
+ {
+ 	static const std::map<std::string, const CameraSensorProperties> sensorProps = {
++		{ "s5k3m2", { .unitCellSize = { 1120, 1120 }, .testPatternModes = {}, .sensorDelays = {} } },
++		{ "s5k5e2", { .unitCellSize = { 1120, 1120 }, .testPatternModes = {}, .sensorDelays = {} } },
+ 		{ "ar0144", {
+ 			.unitCellSize = { 3000, 3000 },
+ 			.testPatternModes = {
+diff --git a/src/libcamera/software_isp/debayer_cpu.cpp b/src/libcamera/software_isp/debayer_cpu.cpp
+index ce8b3c6..3f3b838 100644
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -17,10 +17,16 @@
+ #include <utility>
+ 
+ #include <linux/dma-buf.h>
++#include <libyuv/convert_from_argb.h>
++#include <libyuv/scale_uv.h>
++#include <libyuv/scale.h>
++#include <libyuv/planar_functions.h>
+ 
+ #include <libcamera/base/thread.h>
+ 
+ #include <libcamera/formats.h>
++#include <libcamera/control_ids.h>
++#include <libcamera/request.h>
+ 
+ #include "libcamera/internal/bayer_format.h"
+ #include "libcamera/internal/camera_manager.h"
+@@ -115,6 +121,9 @@ DebayerCpu::DebayerCpu(std::unique_ptr<SwStatsCpu> stats, const CameraManager &c
+ 		configuration.option<unsigned int>({ "software_isp", "threads" }).value_or(kDefaultThreads);
+ 	threadCount = std::clamp(threadCount, kMinThreads, kMaxThreads);
+ 	threads_.resize(threadCount);
++	chromaDenoise_ = configuration.option<bool>({ "software_isp", "chroma_denoise" }).value_or(false);
++	lumaDenoise_ = configuration.option<bool>({ "software_isp", "luma_denoise" }).value_or(false);
++	colourBoost_ = configuration.option<bool>({ "software_isp", "colour_boost" }).value_or(false);
+ 
+ 	for (unsigned int i = 0; i < threads_.size(); i++)
+ 		threads_[i] = std::make_unique<DebayerCpuThread>(this, i, enableInputMemcpy);
+@@ -433,7 +442,8 @@ int DebayerCpu::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
+ {
+ 	BayerFormat bayerFormat =
+ 		BayerFormat::fromPixelFormat(inputFormat);
+-	std::vector<PixelFormat> outputFormats = { formats::RGB888,
++	std::vector<PixelFormat> outputFormats = { formats::NV12,
++						   formats::RGB888,
+ 						   formats::XRGB8888,
+ 						   formats::ARGB8888,
+ 						   formats::BGR888,
+@@ -667,11 +677,24 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 	}
+ 
+ 	int ret = setDebayerFunctions(inputCfg.pixelFormat,
+-				      outputCfg.pixelFormat,
++				      outputCfg.pixelFormat == formats::NV12 ? formats::XRGB8888 : outputCfg.pixelFormat,
+ 				      ccmEnabled);
+ 	if (ret != 0)
+ 		return -EINVAL;
+ 
++	nv12Output_ = outputCfg.pixelFormat == formats::NV12;
++	nv12Stride_ = outputCfg.stride;
++	if (nv12Output_) {
++		/* ponytail: one RGB intermediate; fuse conversion if CPU cost requires it. */
++		outputConfig_.stride = outputCfg.size.width * 4;
++		rgbBuffer_.resize(outputConfig_.stride * outputCfg.size.height);
++		nv12Buffer_.resize(nv12Stride_ * (outputCfg.size.height + (outputCfg.size.height + 1) / 2));
++		chromaBuffer_.resize((chromaDenoise_ || lumaDenoise_) ? nv12Stride_ * outputCfg.size.height : 0);
++	} else {
++		rgbBuffer_.clear();
++		nv12Buffer_.clear();
++	}
++
+ 	ccmEnabled_ = ccmEnabled;
+ 
+ 	/*
+@@ -764,7 +787,9 @@ DebayerCpu::strideAndFrameSize(const PixelFormat &outputFormat, const Size &size
+ {
+ 	/* round up to multiple of 8 for 64 bits alignment */
+ 	const PixelFormatInfo &info = PixelFormatInfo::info(outputFormat);
+-	return std::make_tuple(info.stride(size.width, 0, 8), info.frameSize(size, 8));
++	// Match the linear NV12 pitch of Osprey minigbm camera buffers.
++	const unsigned int alignment = outputFormat == formats::NV12 ? 128 : 8;
++	return std::make_tuple(info.stride(size.width, 0, alignment), info.frameSize(size, alignment));
+ }
+ 
+ void DebayerCpuThread::setupInputMemcpy(const uint8_t *linePointers[])
+@@ -1078,7 +1103,8 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 	for (auto &thread : threads_)
+ 		thread->invokeMethod(&DebayerCpuThread::process,
+ 				     ConnectionTypeQueued, frame,
+-				     in.planes()[0].data(), out.planes()[0].data());
++				     in.planes()[0].data(),
++				     nv12Output_ ? rgbBuffer_.data() : out.planes()[0].data());
+ 
+ 	{
+ 		MutexLocker locker(workPendingMutex_);
+@@ -1087,7 +1113,97 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
+ 		});
+ 	}
+ 
+-	metadata.planes()[0].bytesused = out.planes()[0].size();
++    const int noiseMode = output->request() ?
++        output->request()->controls().get(controls::draft::NoiseReductionMode).value_or(controls::draft::NoiseReductionModeFast) :
++        controls::draft::NoiseReductionModeFast;
++	if (nv12Output_ && colourBoost_) {
++		// Mild saturation with exact neutral row sums; NEON avoids a slow scalar CCM.
++		// ponytail: replace this visual adjustment with a measured sensor CCM later.
++		static constexpr int8_t matrix[] = {
++			74, -7, -3, 0, -1, 69, -4, 0,
++			-1, -7, 72, 0, 0, 0, 0, 64,
++		};
++		if (libyuv::ARGBColorMatrix(rgbBuffer_.data(), outputConfig_.stride,
++					  rgbBuffer_.data(), outputConfig_.stride, matrix,
++					  window_.width, window_.height)) {
++			metadata.status = FrameMetadata::FrameError;
++			return;
++		}
++	}
++
++	if (nv12Output_) {
++		const size_t ySize = nv12Stride_ * window_.height;
++		const size_t uvSize = nv12Stride_ * ((window_.height + 1) / 2);
++		const auto &planes = out.planes();
++		if (planes[0].size() < ySize ||
++		    (planes.size() == 1 ? planes[0].size() < ySize + uvSize
++				       : planes[1].size() < uvSize)) {
++			metadata.status = FrameMetadata::FrameError;
++		} else {
++			// Filter cached memory; DMA output is written once and never read back.
++			uint8_t *y = nv12Buffer_.data();
++			uint8_t *uv = y + ySize;
++			std::fill(y, y + ySize, 16);
++			std::fill(uv, uv + uvSize, 128);
++			/* DRM XRGB8888 stores B,G,R,X bytes, matching libyuv ARGB. */
++			int ret = libyuv::ARGBToNV12(rgbBuffer_.data(), outputConfig_.stride,
++						  y, nv12Stride_, uv, nv12Stride_,
++						  window_.width, window_.height);
++			if (ret)
++				metadata.status = FrameMetadata::FrameError;
++			else if (chromaDenoise_ && noiseMode != controls::draft::NoiseReductionModeOff) {
++				// libyuv's NEON filter smooths chroma; luminance stays untouched.
++				const int width = window_.width / 2;
++				const int height = (window_.height + 1) / 2;
++				const int halfWidth = (width + 1) / 2;
++				const int halfHeight = (height + 1) / 2;
++				uint8_t *smooth = chromaBuffer_.data();
++				ret = libyuv::UVScale(uv, nv12Stride_, width, height,
++							 smooth, halfWidth * 2, halfWidth, halfHeight,
++							 libyuv::kFilterBox);
++				if (!ret)
++					ret = libyuv::UVScale(smooth, halfWidth * 2, halfWidth, halfHeight,
++							     uv, nv12Stride_, width, height,
++							     libyuv::kFilterBilinear);
++				if (ret)
++					metadata.status = FrameMetadata::FrameError;
++			}
++			if (metadata.status != FrameMetadata::FrameError && lumaDenoise_ && noiseMode == controls::draft::NoiseReductionModeHighQuality) {
++				const int width = window_.width, height = window_.height;
++				const int halfWidth = (width + 1) / 2, halfHeight = (height + 1) / 2;
++				const size_t smallSize = halfWidth * halfHeight;
++				if (rgbBuffer_.size() >= smallSize + ySize) {
++					uint8_t *original = chromaBuffer_.data();
++					uint8_t *small = rgbBuffer_.data(), *smooth = small + smallSize;
++					memcpy(original, y, ySize);
++					ret = libyuv::ScalePlane(original, nv12Stride_, width, height,
++								 small, halfWidth, halfWidth, halfHeight, libyuv::kFilterBox);
++					if (!ret)
++						ret = libyuv::ScalePlane(small, halfWidth, halfWidth, halfHeight,
++									 smooth, nv12Stride_, width, height, libyuv::kFilterBilinear);
++					if (ret) {
++						metadata.status = FrameMetadata::FrameError;
++					} else {
++						// Smooth small fluctuations, preserve stronger text/edge contrast.
++						for (int row = 0; row < height; ++row) {
++							for (int col = 0; col < width; ++col) {
++								const unsigned int i = row * nv12Stride_ + col;
++								if (std::abs(int(original[i]) - smooth[i]) <= 8)
++									original[i] = smooth[i];
++							}
++						}
++						memcpy(y, original, ySize);
++					}
++				}
++			}
++			if (metadata.status != FrameMetadata::FrameError) {
++				memcpy(planes[0].data(), y, ySize);
++				memcpy(planes.size() == 1 ? planes[0].data() + ySize : planes[1].data(), uv, uvSize);
++			}
++		}
++	}
++	for (unsigned int i = 0; i < out.planes().size(); ++i)
++		metadata.planes()[i].bytesused = out.planes()[i].size();
+ 
+ 	dmaSyncers.clear();
+ 
+diff --git a/src/libcamera/software_isp/debayer_cpu.h b/src/libcamera/software_isp/debayer_cpu.h
+index 2c88c9e..90c10f8 100644
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -146,6 +146,14 @@ private:
+ 	std::array<double, kGammaLookupSize> gammaTable_;
+ 	LookupTable gammaLut_;
+ 	bool ccmEnabled_;
++	bool nv12Output_ = false;
++	unsigned int nv12Stride_ = 0;
++	std::vector<uint8_t> rgbBuffer_;
++	std::vector<uint8_t> nv12Buffer_;
++	bool chromaDenoise_ = false;
++	bool colourBoost_ = false;
++	bool lumaDenoise_ = false;
++	std::vector<uint8_t> chromaBuffer_;
+ 	DebayerParams params_;
+ 
+ 	debayerFn debayer0_;
+diff --git a/src/libcamera/software_isp/meson.build b/src/libcamera/software_isp/meson.build
+index 15f9e40..2f2600f 100644
+--- a/src/libcamera/software_isp/meson.build
++++ b/src/libcamera/software_isp/meson.build
+@@ -38,3 +38,5 @@ if mesa_works
+         libglesv2,
+     ]
+ endif
++
++libcamera_deps += dependency('libyuv')
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index a409760..721edf2 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -170,6 +170,8 @@ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
+ 		return;
+ 	}
+ 
++	ipaControlInfo_ = *ipaControls;
++
+ 	ipa_->paramsComputed.connect(this, &SoftwareIsp::saveIspParams);
+ 	ipa_->metadataReady.connect(this,
+ 				    [this](uint32_t frame, const ControlList &metadata) {
+@@ -293,6 +295,8 @@ int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
+ 	if (ret < 0)
+ 		return ret;
+ 
++	ipaControlInfo_ = *ipaControls;
++
+ 	ret = debayer_->configure(inputCfg, outputCfgs, ccmEnabled_);
+ 	if (ret < 0)
+ 		return ret;
+@@ -322,6 +326,11 @@ int SoftwareIsp::exportBuffers(const Stream *stream, unsigned int count,
+ 	if (stream == nullptr)
+ 		return -EINVAL;
+ 
++	const StreamConfiguration &cfg = stream->configuration();
++	if (cfg.pixelFormat == formats::NV12)
++		return dmaHeap_.exportBuffers(count,
++			{ cfg.stride * cfg.size.height,
++			  cfg.stride * ((cfg.size.height + 1) / 2) }, buffers);
+ 	return dmaHeap_.exportBuffers(count, { debayer_->frameSize() }, buffers);
+ }
+ 
+@@ -332,7 +341,13 @@ int SoftwareIsp::exportBuffers(const Stream *stream, unsigned int count,
+  */
+ void SoftwareIsp::queueRequest(const uint32_t frame, const ControlList &controls)
+ {
+-	ipa_->queueRequest(frame, controls);
++	// Pipeline and debayer controls are handled outside the IPA.
++	ControlList ipaControls(ipaControlInfo_);
++	for (const auto &[id, value] : controls) {
++		if (ipaControlInfo_.count(id))
++			ipaControls.set(id, value);
++	}
++	ipa_->queueRequest(frame, ipaControls);
+ }
+ 
+ /**

@@ -1,0 +1,79 @@
+commit d80b12030a39103f688c89166fc4035b4dc1183f
+Author:     MrBoombastic <contact@amroz.xyz>
+AuthorDate: Fri Oct 9 02:42:13 2026 +0200
+Commit:     MrBoombastic <contact@amroz.xyz>
+CommitDate: Fri Oct 9 02:42:13 2026 +0200
+
+    fix(mainline): require BPF and bandwidth setup
+    
+    Revert inherited legacy netd fallbacks. Require cgroup v2 and
+    successful BPF and bandwidth initialization, and restore zygote
+    restart dependencies. Do not silently disable accounting.
+    
+    Change-Id: Ia274e327a0dc1a06e305c32a8183bda4c8db9c3e
+---
+ server/Controllers.cpp |  7 ++++++-
+ server/main.cpp        | 17 +++++++++--------
+ server/netd.rc         |  2 ++
+ 3 files changed, 17 insertions(+), 9 deletions(-)
+
+diff --git a/server/Controllers.cpp b/server/Controllers.cpp
+index 2af00e5..ea34897 100644
+--- a/server/Controllers.cpp
++++ b/server/Controllers.cpp
+@@ -320,7 +320,12 @@ void Controllers::init() {
+ 
+     if (int ret = bandwidthCtrl.enableBandwidthControl()) {
+         gLog.error("Failed to initialize BandwidthController (%s)", strerror(-ret));
+-        // Legacy osprey kernel has no BPF iptables target.
++        // A failure to init almost definitely means that iptables failed to load
++        // our static ruleset, which then basically means network accounting will not work.
++        // As such simply exit netd.  This may crash loop the system, but by failing
++        // to bootup we will trigger rollback and thus this offers us protection against
++        // a mainline update breaking things.
++        exit(1);
+     }
+     gLog.info("Enabling bandwidth control: %" PRId64 "us", s.getTimeAndResetUs());
+ 
+diff --git a/server/main.cpp b/server/main.cpp
+index a59854a..b0c5406 100644
+--- a/server/main.cpp
++++ b/server/main.cpp
+@@ -138,15 +138,16 @@ int main() {
+     }
+ 
+     std::string cg2_path;
+-    if (CgroupGetControllerPath(CGROUPV2_HIERARCHY_NAME, &cg2_path)) {
+-        if (libnetd_updatable_init(cg2_path.c_str())) {
+-            ALOGE("libnetd_updatable_init failed");
+-            exit(1);
+-        }
+-        gLog.info("libnetd_updatable_init success");
+-    } else {
+-        ALOGW("No cgroup v2; skipping BPF initialization");
++    if (!CgroupGetControllerPath(CGROUPV2_HIERARCHY_NAME, &cg2_path)) {
++        ALOGE("Failed to find cgroup v2 root %s", strerror(errno));
++        exit(1);
++    }
++
++    if (libnetd_updatable_init(cg2_path.c_str())) {
++        ALOGE("libnetd_updatable_init failed");
++        exit(1);
+     }
++    gLog.info("libnetd_updatable_init success");
+ 
+     NetlinkManager *nm = NetlinkManager::Instance();
+     if (nm == nullptr) {
+diff --git a/server/netd.rc b/server/netd.rc
+index 9b6d000..d8250c2 100644
+--- a/server/netd.rc
++++ b/server/netd.rc
+@@ -6,6 +6,8 @@ service netd /system/bin/netd
+     socket dnsproxyd stream 0660 root inet
+     socket mdns stream 0660 root system
+     socket fwmarkd stream 0660 root inet
++    onrestart restart zygote
++    onrestart restart zygote_secondary
+     # b/121354779: netd itself is not updatable, but on startup it dlopen()s the resolver library
+     # from the DNS resolver APEX. Mark it as updatable so init won't start it until all APEX
+     # packages are ready.

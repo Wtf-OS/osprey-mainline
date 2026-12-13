@@ -1,0 +1,52 @@
+[
+  {
+    "repo": "libcamera-osprey",
+    "commit": "079314143681bee300adc8567628a3ff5c0ed4d1",
+    "verified": true
+  },
+  {
+    "repo": "lineage/frameworks/base",
+    "commit": "58e466f3f4a8474a790a2c9336c11d22dd6f7d7d",
+    "verified": true
+  },
+  {
+    "repo": "lineage/external/wpa_supplicant_8",
+    "commit": "be2de7b4ffd85e88f01abf81d126fd03108bb283",
+    "verified": true
+  },
+  {
+    "repo": "lineage/device/motorola/msm8916-common",
+    "commit": "47b1d0313bd09bfc69f332e1576e14e23febfb59",
+    "verified": true
+  },
+  {
+    "repo": "lineage/device/motorola/osprey",
+    "commit": "86a5caa34d83a7b584d70b101e600078105e2228",
+    "verified": true
+  },
+  {
+    "repo": "lineage/external/minigbm",
+    "commit": "aaaad922768afcf1c96eac4f514ff2c12fef8c5b",
+    "verified": true
+  },
+  {
+    "repo": "lineage/external/drm_hwcomposer",
+    "commit": "21b7685a27a54050263c66cf67bbe240e3eae1f5",
+    "verified": true
+  },
+  {
+    "repo": "lineage/hardware/qcom/wlan",
+    "commit": "ef367d6c1fc446d4dc74076329bc8124ffc74845",
+    "verified": true
+  },
+  {
+    "repo": "lineage/packages/modules/Connectivity",
+    "commit": "85731d2b51b23eb04cd5a46a0e2069865ce391fb",
+    "verified": true
+  },
+  {
+    "repo": "linux-mainline-osprey",
+    "commit": "87f8fb6ba5c486d4a77599111ed201414bac83ce",
+    "verified": true
+  }
+]

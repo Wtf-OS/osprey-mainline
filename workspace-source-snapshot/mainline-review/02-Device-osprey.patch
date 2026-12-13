@@ -1,0 +1,58 @@
+commit e6465df1791dfaec1c3b937b7ec1c0fd3cd82d5f
+Author:     MrBoombastic <contact@amroz.xyz>
+AuthorDate: Fri Oct 9 02:20:37 2026 +0200
+Commit:     MrBoombastic <contact@amroz.xyz>
+CommitDate: Fri Oct 9 02:20:37 2026 +0200
+
+    fix(mainline): keep WPA2 networks off unsupported SAE
+---
+ device.mk                                                    | 3 +++
+ rro_overlays/OspreyMainlineWifiOverlay/Android.bp            | 5 +++++
+ rro_overlays/OspreyMainlineWifiOverlay/AndroidManifest.xml   | 6 ++++++
+ rro_overlays/OspreyMainlineWifiOverlay/res/values/config.xml | 4 ++++
+ 4 files changed, 18 insertions(+)
+
+diff --git a/device.mk b/device.mk
+index d1f9bf4..e60b8cc 100644
+--- a/device.mk
++++ b/device.mk
+@@ -65,3 +65,6 @@ PRODUCT_PACKAGES += \
+ 
+ # Get non-open-source specific aspects
+ $(call inherit-product, vendor/motorola/osprey/osprey-vendor.mk)
++
++# Mainline Wi-Fi driver compatibility
++PRODUCT_PACKAGES += OspreyMainlineWifiOverlay
+diff --git a/rro_overlays/OspreyMainlineWifiOverlay/Android.bp b/rro_overlays/OspreyMainlineWifiOverlay/Android.bp
+new file mode 100644
+index 0000000..ec3560e
+--- /dev/null
++++ b/rro_overlays/OspreyMainlineWifiOverlay/Android.bp
+@@ -0,0 +1,5 @@
++runtime_resource_overlay {
++    name: "OspreyMainlineWifiOverlay",
++    product_specific: true,
++    certificate: "platform",
++}
+diff --git a/rro_overlays/OspreyMainlineWifiOverlay/AndroidManifest.xml b/rro_overlays/OspreyMainlineWifiOverlay/AndroidManifest.xml
+new file mode 100644
+index 0000000..0cae389
+--- /dev/null
++++ b/rro_overlays/OspreyMainlineWifiOverlay/AndroidManifest.xml
+@@ -0,0 +1,6 @@
++<manifest xmlns:android="http://schemas.android.com/apk/res/android"
++    package="org.wtfos.osprey.mainline.wifi">
++    <application android:hasCode="false" />
++    <overlay android:targetPackage="com.android.wifi.resources"
++        android:targetName="WifiCustomization" android:isStatic="true" android:priority="1" />
++</manifest>
+diff --git a/rro_overlays/OspreyMainlineWifiOverlay/res/values/config.xml b/rro_overlays/OspreyMainlineWifiOverlay/res/values/config.xml
+new file mode 100644
+index 0000000..7d719bf
+--- /dev/null
++++ b/rro_overlays/OspreyMainlineWifiOverlay/res/values/config.xml
+@@ -0,0 +1,4 @@
++<resources>
++    <!-- wcn36xx lacks PMF ciphers; keep saved WPA2 networks on WPA2. -->
++    <bool name="config_wifiSaeUpgradeEnabled">false</bool>
++</resources>

@@ -1,0 +1,658 @@
+diff --git a/bpf/loader/netbpfload.35rc b/bpf/loader/netbpfload.35rc
+index 0fbcb5a..bfdd00f 100644
+--- a/bpf/loader/netbpfload.35rc
++++ b/bpf/loader/netbpfload.35rc
+@@ -5,5 +5,5 @@ service bpfloader /apex/com.android.tethering/bin/netbpfload
+     file /dev/kmsg w
+     rlimit memlock 1073741824 1073741824
+     oneshot
+-    reboot_on_failure reboot,bpfloader-failed
++    # No hard reboot during the experimental osprey bring-up.
+     override
+diff --git a/bpf/loader/netbpfload.rc b/bpf/loader/netbpfload.rc
+index 10bfbb2..9d2c2ae 100644
+--- a/bpf/loader/netbpfload.rc
++++ b/bpf/loader/netbpfload.rc
+@@ -1,7 +1,7 @@
+ # Note: This will actually execute /apex/com.android.tethering/bin/netbpfload
+ # by virtue of 'service bpfloader' being overridden by the apex shipped .rc
+ # Warning: most of the below settings are irrelevant unless the apex is missing.
+-service bpfloader /system/bin/false
++service bpfloader /system/bin/true
+     # netbpfload will do network bpf loading, then execute /system/bin/bpfloader
+     #! capabilities CHOWN SYS_ADMIN NET_ADMIN
+     # The following group memberships are a workaround for lack of DAC_OVERRIDE
+@@ -65,5 +65,5 @@ service bpfloader /system/bin/false
+     #    'cannot prove return value is 0 or 1' or 'unsupported / unknown operation / helper',
+     #    'invalid bpf_context access', etc.
+     #
+-    reboot_on_failure reboot,netbpfload-missing
++    # No eBPF in the osprey kernel; continue booting without network BPF.
+     updatable
+diff --git a/framework/src/android/net/NetworkStackBpfNetMaps.java b/framework/src/android/net/NetworkStackBpfNetMaps.java
+index b7c4e34..a295b05 100644
+--- a/framework/src/android/net/NetworkStackBpfNetMaps.java
++++ b/framework/src/android/net/NetworkStackBpfNetMaps.java
+@@ -25,6 +25,7 @@ import android.annotation.RequiresApi;
+ import android.os.Build;
+ import android.os.ServiceSpecificException;
+ import android.system.ErrnoException;
++import android.util.Log;
+ 
+ import com.android.internal.annotations.VisibleForTesting;
+ import com.android.modules.utils.build.SdkLevel;
+@@ -96,8 +97,9 @@ public class NetworkStackBpfNetMaps {
+             try {
+                 return new BpfMap<>(CONFIGURATION_MAP_PATH, BpfMap.BPF_F_RDONLY,
+                         S32.class, U32.class);
+-            } catch (ErrnoException e) {
+-                throw new IllegalStateException("Cannot open configuration map", e);
++            } catch (Exception e) {
++                Log.w(TAG, "Cannot open configuration map: " + e);
++                return null;
+             }
+         }
+ 
+@@ -106,8 +108,9 @@ public class NetworkStackBpfNetMaps {
+             try {
+                 return new BpfMap<>(UID_OWNER_MAP_PATH, BpfMap.BPF_F_RDONLY,
+                         S32.class, UidOwnerValue.class);
+-            } catch (ErrnoException e) {
+-                throw new IllegalStateException("Cannot open uid owner map", e);
++            } catch (Exception e) {
++                Log.w(TAG, "Cannot open uid owner map: " + e);
++                return null;
+             }
+         }
+ 
+@@ -116,8 +119,9 @@ public class NetworkStackBpfNetMaps {
+             try {
+                 return new BpfMap<>(DATA_SAVER_ENABLED_MAP_PATH, BpfMap.BPF_F_RDONLY, S32.class,
+                         U8.class);
+-            } catch (ErrnoException e) {
+-                throw new IllegalStateException("Cannot open data saver enabled map", e);
++            } catch (Exception e) {
++                Log.w(TAG, "Cannot open data saver enabled map: " + e);
++                return null;
+             }
+         }
+     }
+diff --git a/service-t/native/libs/libnetworkstats/BpfNetworkStats.cpp b/service-t/native/libs/libnetworkstats/BpfNetworkStats.cpp
+index d3e331e..0a34c88 100644
+--- a/service-t/native/libs/libnetworkstats/BpfNetworkStats.cpp
++++ b/service-t/native/libs/libnetworkstats/BpfNetworkStats.cpp
+@@ -26,6 +26,7 @@
+ #include "android-base/strings.h"
+ #include "android-base/unique_fd.h"
+ #include "bpf/BpfMap.h"
++#include "bpf/KernelUtils.h"
+ #include "netd.h"
+ #include "netdbpf/BpfNetworkStats.h"
+ 
+@@ -60,6 +61,9 @@ Result<IfaceValue> ifindex2name(const uint32_t ifindex) {
+ }
+ 
+ void bpfRegisterIface(const char* iface) {
++    // Kernel 3.10 (msm8916) has no BPF maps - skip registration to avoid
++    // BpfMap constructor abortOnMismatch in system_server.
++    if (!isAtLeastKernelVersion(4, 14, 0)) return;
+     if (!iface) return;
+     if (strlen(iface) >= sizeof(IfaceValue)) return;
+     uint32_t ifindex = if_nametoindex(iface);
+@@ -81,6 +85,10 @@ int bpfGetUidStatsInternal(uid_t uid, StatsValue* stats,
+ }
+ 
+ int bpfGetUidStats(uid_t uid, StatsValue* stats) {
++    if (!isAtLeastKernelVersion(4, 14, 0)) {
++        *stats = {};
++        return 0;
++    }
+     static BpfMapRO<uint32_t, StatsValue> appUidStatsMap(APP_UID_STATS_MAP_PATH);
+     return bpfGetUidStatsInternal(uid, stats, appUidStatsMap);
+ }
+@@ -113,6 +121,10 @@ int bpfGetIfaceStatsInternal(const char* iface, StatsValue* stats,
+ }
+ 
+ int bpfGetIfaceStats(const char* iface, StatsValue* stats) {
++    if (!isAtLeastKernelVersion(4, 14, 0)) {
++        *stats = {};
++        return 0;
++    }
+     return bpfGetIfaceStatsInternal(iface, stats, getIfaceStatsMap(), ifindex2name);
+ }
+ 
+@@ -128,6 +140,10 @@ int bpfGetIfIndexStatsInternal(uint32_t ifindex, StatsValue* stats,
+ }
+ 
+ int bpfGetIfIndexStats(int ifindex, StatsValue* stats) {
++    if (!isAtLeastKernelVersion(4, 14, 0)) {
++        *stats = {};
++        return 0;
++    }
+     return bpfGetIfIndexStatsInternal(ifindex, stats, getIfaceStatsMap());
+ }
+ 
+@@ -192,6 +208,9 @@ int parseBpfNetworkStatsDetailInternal(std::vector<stats_line>& lines,
+ }
+ 
+ int parseBpfNetworkStatsDetail(std::vector<stats_line>* lines) {
++    // Kernel 3.10 has no pinned traffic maps; return empty stats during bring-up.
++    if (!isAtLeastKernelVersion(4, 14, 0)) return 0;
++
+     static BpfMapRO<uint32_t, uint32_t> configurationMap(CONFIGURATION_MAP_PATH);
+     static BpfMap<StatsKey, StatsValue> statsMapA(STATS_MAP_A_PATH);
+     static BpfMap<StatsKey, StatsValue> statsMapB(STATS_MAP_B_PATH);
+@@ -268,6 +287,7 @@ int parseBpfNetworkStatsDevInternal(std::vector<stats_line>& lines,
+ }
+ 
+ int parseBpfNetworkStatsDev(std::vector<stats_line>* lines) {
++    if (!isAtLeastKernelVersion(4, 14, 0)) return 0;
+     return parseBpfNetworkStatsDevInternal(*lines, getIfaceStatsMap(), ifindex2name);
+ }
+ 
+diff --git a/service-t/src/com/android/server/net/BpfInterfaceMapHelper.java b/service-t/src/com/android/server/net/BpfInterfaceMapHelper.java
+index 3c95b8e..2977ee7 100644
+--- a/service-t/src/com/android/server/net/BpfInterfaceMapHelper.java
++++ b/service-t/src/com/android/server/net/BpfInterfaceMapHelper.java
+@@ -67,6 +67,9 @@ public class BpfInterfaceMapHelper {
+ 
+     /** get interface name by interface index from bpf map */
+     public String getIfNameByIndex(final int index) {
++        if (mIndexToIfaceBpfMap == null) {
++            return null;
++        }
+         try {
+             final InterfaceMapValue value = mIndexToIfaceBpfMap.getValue(new S32(index));
+             if (value == null) {
+diff --git a/service-t/src/com/android/server/net/NetworkStatsService.java b/service-t/src/com/android/server/net/NetworkStatsService.java
+index 294a85a..d97899c 100644
+--- a/service-t/src/com/android/server/net/NetworkStatsService.java
++++ b/service-t/src/com/android/server/net/NetworkStatsService.java
+@@ -923,7 +923,8 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
+             try {
+                 return new BpfMap<>(IFACE_STATS_MAP_PATH, S32.class, StatsMapValue.class);
+             } catch (ErrnoException e) {
+-                throw new IllegalStateException("Failed to open interface stats map", e);
++                Log.wtf(TAG, "Cannot open interface stats map: " + e);
++                return null;
+             }
+         }
+ 
+diff --git a/service/jni/com_android_server_connectivity_ClatCoordinator.cpp b/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
+index c0082bb..8f2e415 100644
+--- a/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
++++ b/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
+@@ -113,6 +113,13 @@ static void verifyClatPerms() {
+     // Clat BPF was only mainlined during T.
+     if (!modules::sdklevel::IsAtLeastT()) return;
+ 
++    // Legacy kernels without bpffs cannot provide CLAT BPF maps.
++    if (access("/sys/fs/bpf", F_OK) != 0 && errno == ENOENT) {
++        if (fatal) abort();
++        ALOGW("Skipping CLAT BPF verification: bpffs is unavailable");
++        return;
++    }
++
+     V("/sys/fs/bpf", S_IFDIR|S_ISVTX|0777, ROOT, ROOT, "fs_bpf", DIR);
+ 
+     V("/sys/fs/bpf/net_shared", S_IFDIR|01777, ROOT, ROOT, "fs_bpf_net_shared", DIR);
+diff --git a/service/src/com/android/server/BpfNetMaps.java b/service/src/com/android/server/BpfNetMaps.java
+index 44868b2..5923864 100644
+--- a/service/src/com/android/server/BpfNetMaps.java
++++ b/service/src/com/android/server/BpfNetMaps.java
+@@ -191,8 +191,14 @@ public class BpfNetMaps {
+         try {
+             return SingleWriterBpfMap.getSingleton(
+                     CONFIGURATION_MAP_PATH, S32.class, U32.class);
+-        } catch (ErrnoException e) {
+-            throw new IllegalStateException("Cannot open netd configuration map", e);
++        } catch (Exception e) {
++            Log.w(TAG, "Cannot open netd configuration map via SingleWriterBpfMap: " + e);
++            try {
++                return new BpfMap<>(CONFIGURATION_MAP_PATH, S32.class, U32.class);
++            } catch (Exception ex) {
++                Log.e(TAG, "Cannot open fallback configuration map: " + ex);
++                return null;
++            }
+         }
+     }
+ 
+@@ -201,8 +207,14 @@ public class BpfNetMaps {
+         try {
+             return SingleWriterBpfMap.getSingleton(
+                     UID_OWNER_MAP_PATH, S32.class, UidOwnerValue.class);
+-        } catch (ErrnoException e) {
+-            throw new IllegalStateException("Cannot open uid owner map", e);
++        } catch (Exception e) {
++            Log.w(TAG, "Cannot open uid owner map via SingleWriterBpfMap: " + e);
++            try {
++                return new BpfMap<>(UID_OWNER_MAP_PATH, S32.class, UidOwnerValue.class);
++            } catch (Exception ex) {
++                Log.e(TAG, "Cannot open fallback uid owner map: " + ex);
++                return null;
++            }
+         }
+     }
+ 
+@@ -211,8 +223,14 @@ public class BpfNetMaps {
+         try {
+             return SingleWriterBpfMap.getSingleton(
+                     UID_PERMISSION_MAP_PATH, S32.class, U8.class);
+-        } catch (ErrnoException e) {
+-            throw new IllegalStateException("Cannot open uid permission map", e);
++        } catch (Exception e) {
++            Log.w(TAG, "Cannot open uid permission map via SingleWriterBpfMap: " + e);
++            try {
++                return new BpfMap<>(UID_PERMISSION_MAP_PATH, S32.class, U8.class);
++            } catch (Exception ex) {
++                Log.e(TAG, "Cannot open fallback uid permission map: " + ex);
++                return null;
++            }
+         }
+     }
+ 
+@@ -222,8 +240,9 @@ public class BpfNetMaps {
+             // Cannot use SingleWriterBpfMap because it's written by ClatCoordinator as well.
+             return new BpfMap<>(COOKIE_TAG_MAP_PATH,
+                     CookieTagMapKey.class, CookieTagMapValue.class);
+-        } catch (ErrnoException e) {
+-            throw new IllegalStateException("Cannot open cookie tag map", e);
++        } catch (Exception e) {
++            Log.e(TAG, "Cannot open cookie tag map: " + e);
++            return null;
+         }
+     }
+ 
+@@ -232,8 +251,14 @@ public class BpfNetMaps {
+         try {
+             return SingleWriterBpfMap.getSingleton(
+                     DATA_SAVER_ENABLED_MAP_PATH, S32.class, U8.class);
+-        } catch (ErrnoException e) {
+-            throw new IllegalStateException("Cannot open data saver enabled map", e);
++        } catch (Exception e) {
++            Log.w(TAG, "Cannot open data saver enabled map via SingleWriterBpfMap: " + e);
++            try {
++                return new BpfMap<>(DATA_SAVER_ENABLED_MAP_PATH, S32.class, U8.class);
++            } catch (Exception ex) {
++                Log.e(TAG, "Cannot open fallback data saver map: " + ex);
++                return null;
++            }
+         }
+     }
+ 
+@@ -242,62 +267,81 @@ public class BpfNetMaps {
+         try {
+             return SingleWriterBpfMap.getSingleton(INGRESS_DISCARD_MAP_PATH,
+                     IngressDiscardKey.class, IngressDiscardValue.class);
+-        } catch (ErrnoException e) {
+-            throw new IllegalStateException("Cannot open ingress discard map", e);
++        } catch (Exception e) {
++            Log.w(TAG, "Cannot open ingress discard map via SingleWriterBpfMap: " + e);
++            try {
++                return new BpfMap<>(INGRESS_DISCARD_MAP_PATH,
++                        IngressDiscardKey.class, IngressDiscardValue.class);
++            } catch (Exception ex) {
++                Log.e(TAG, "Cannot open fallback ingress discard map: " + ex);
++                return null;
++            }
+         }
+     }
+ 
+     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+     private static void initBpfMaps() {
+-        if (sConfigurationMap == null) {
+-            sConfigurationMap = getConfigurationMap();
+-        }
+-        try {
+-            sConfigurationMap.updateEntry(UID_RULES_CONFIGURATION_KEY,
+-                    new U32(UID_RULES_DEFAULT_CONFIGURATION));
+-        } catch (ErrnoException e) {
+-            throw new IllegalStateException("Failed to initialize uid rules configuration", e);
+-        }
+         try {
+-            sConfigurationMap.updateEntry(CURRENT_STATS_MAP_CONFIGURATION_KEY,
+-                    new U32(STATS_SELECT_MAP_A));
+-        } catch (ErrnoException e) {
+-            throw new IllegalStateException("Failed to initialize current stats configuration", e);
++            if (sConfigurationMap == null) {
++                sConfigurationMap = getConfigurationMap();
++            }
++            if (sConfigurationMap != null) {
++                sConfigurationMap.updateEntry(UID_RULES_CONFIGURATION_KEY,
++                        new U32(UID_RULES_DEFAULT_CONFIGURATION));
++                sConfigurationMap.updateEntry(CURRENT_STATS_MAP_CONFIGURATION_KEY,
++                        new U32(STATS_SELECT_MAP_A));
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Failed to initialize configuration map: " + e);
+         }
+ 
+-        if (sUidOwnerMap == null) {
+-            sUidOwnerMap = getUidOwnerMap();
+-        }
+         try {
+-            sUidOwnerMap.clear();
+-        } catch (ErrnoException e) {
+-            throw new IllegalStateException("Failed to initialize uid owner map", e);
++            if (sUidOwnerMap == null) {
++                sUidOwnerMap = getUidOwnerMap();
++            }
++            if (sUidOwnerMap != null) {
++                sUidOwnerMap.clear();
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Failed to initialize uid owner map: " + e);
+         }
+ 
+-        if (sUidPermissionMap == null) {
+-            sUidPermissionMap = getUidPermissionMap();
++        try {
++            if (sUidPermissionMap == null) {
++                sUidPermissionMap = getUidPermissionMap();
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Failed to initialize uid permission map: " + e);
+         }
+ 
+-        if (sCookieTagMap == null) {
+-            sCookieTagMap = getCookieTagMap();
++        try {
++            if (sCookieTagMap == null) {
++                sCookieTagMap = getCookieTagMap();
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Failed to initialize cookie tag map: " + e);
+         }
+ 
+-        if (sDataSaverEnabledMap == null) {
+-            sDataSaverEnabledMap = getDataSaverEnabledMap();
+-        }
+         try {
+-            sDataSaverEnabledMap.updateEntry(DATA_SAVER_ENABLED_KEY, new U8(DATA_SAVER_DISABLED));
+-        } catch (ErrnoException e) {
+-            throw new IllegalStateException("Failed to initialize data saver configuration", e);
++            if (sDataSaverEnabledMap == null) {
++                sDataSaverEnabledMap = getDataSaverEnabledMap();
++            }
++            if (sDataSaverEnabledMap != null) {
++                sDataSaverEnabledMap.updateEntry(DATA_SAVER_ENABLED_KEY, new U8(DATA_SAVER_DISABLED));
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Failed to initialize data saver map: " + e);
+         }
+ 
+-        if (sIngressDiscardMap == null) {
+-            sIngressDiscardMap = getIngressDiscardMap();
+-        }
+         try {
+-            sIngressDiscardMap.clear();
+-        } catch (ErrnoException e) {
+-            throw new IllegalStateException("Failed to initialize ingress discard map", e);
++            if (sIngressDiscardMap == null) {
++                sIngressDiscardMap = getIngressDiscardMap();
++            }
++            if (sIngressDiscardMap != null) {
++                sIngressDiscardMap.clear();
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Failed to initialize ingress discard map: " + e);
+         }
+     }
+ 
+diff --git a/service/src/com/android/server/ConnectivityService.java b/service/src/com/android/server/ConnectivityService.java
+index 3a5cd82..39c13fc 100755
+--- a/service/src/com/android/server/ConnectivityService.java
++++ b/service/src/com/android/server/ConnectivityService.java
+@@ -2240,7 +2240,11 @@ public class ConnectivityService extends IConnectivityManager.Stub
+         // updates blocked reasons when firewall chain and data saver status is updated based on
+         // bpf map contents instead of receiving callbacks from NPMS
+         // LineageOS / CalyxOS: Always register callback, as it is needed for transport firewall.
+-        mPolicyManager.registerNetworkPolicyCallback(null, mPolicyCallback);
++        try {
++            mPolicyManager.registerNetworkPolicyCallback(null, mPolicyCallback);
++        } catch (Throwable e) {
++            loge("Failed to register network policy callback: " + e);
++        }
+ 
+         final PowerManager powerManager = (PowerManager) context.getSystemService(
+                 Context.POWER_SERVICE);
+diff --git a/staticlibs/device/com/android/net/module/util/BpfMap.java b/staticlibs/device/com/android/net/module/util/BpfMap.java
+index 0fbc25d..de755ab 100644
+--- a/staticlibs/device/com/android/net/module/util/BpfMap.java
++++ b/staticlibs/device/com/android/net/module/util/BpfMap.java
+@@ -22,14 +22,18 @@ import static android.system.OsConstants.ENOENT;
+ import android.os.Build;
+ import android.os.ParcelFileDescriptor;
+ import android.system.ErrnoException;
++import android.util.Log;
+ import android.util.Pair;
+ 
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+ import androidx.annotation.RequiresApi;
+ 
++import java.io.IOException;
+ import java.nio.ByteBuffer;
+ import java.nio.ByteOrder;
++import java.util.Iterator;
++import java.util.Map;
+ import java.util.NoSuchElementException;
+ import java.util.Objects;
+ import java.util.concurrent.ConcurrentHashMap;
+@@ -64,11 +68,17 @@ public class BpfMap<K extends Struct, V extends Struct> implements IBpfMap<K, V>
+     private static final int BPF_NOEXIST = 1;
+     private static final int BPF_EXIST = 2;
+ 
++    private static final String TAG = "BpfMap";
++
+     private final ParcelFileDescriptor mMapFd;
+     private final Class<K> mKeyClass;
+     private final Class<V> mValueClass;
+     private final int mKeySize;
+     private final int mValueSize;
++    private final ConcurrentHashMap<K, V> mFallbackMap;
++
++    private static final ConcurrentHashMap<String, ConcurrentHashMap<?, ?>> sFallbackCache =
++            new ConcurrentHashMap<>();
+ 
+     private static ConcurrentHashMap<Pair<String, Integer>, ParcelFileDescriptor> sFdCache =
+             new ConcurrentHashMap<>();
+@@ -109,13 +119,29 @@ public class BpfMap<K extends Struct, V extends Struct> implements IBpfMap<K, V>
+      * @throws ErrnoException if the BPF map associated with {@code path} cannot be retrieved.
+      * @throws NullPointerException if {@code path} is null.
+      */
++    @SuppressWarnings("unchecked")
+     public BpfMap(@NonNull final String path, final int flag, final Class<K> key,
+             final Class<V> value) throws ErrnoException, NullPointerException {
+         mKeyClass = key;
+         mValueClass = value;
+         mKeySize = Struct.getSize(key);
+         mValueSize = Struct.getSize(value);
+-        mMapFd = cachedBpfFdGet(path, flag, mKeySize, mValueSize);
++
++        ParcelFileDescriptor fd = null;
++        try {
++            fd = cachedBpfFdGet(path, flag, mKeySize, mValueSize);
++        } catch (ErrnoException e) {
++            Log.w(TAG, "Failed to open BPF map at " + path + ": " + e.getMessage()
++                    + ", falling back to in-memory map");
++            fd = null;
++        }
++        mMapFd = fd;
++        if (mMapFd == null) {
++            mFallbackMap = (ConcurrentHashMap<K, V>) sFallbackCache.computeIfAbsent(
++                    path, p -> new ConcurrentHashMap<>());
++        } else {
++            mFallbackMap = null;
++        }
+     }
+ 
+     /**
+@@ -135,6 +161,10 @@ public class BpfMap<K extends Struct, V extends Struct> implements IBpfMap<K, V>
+      */
+     @Override
+     public void updateEntry(K key, V value) throws ErrnoException {
++        if (mFallbackMap != null) {
++            mFallbackMap.put(key, value);
++            return;
++        }
+         nativeWriteToMapEntry(mMapFd.getFd(), key.writeToBytes(), value.writeToBytes(), BPF_ANY);
+     }
+ 
+@@ -145,6 +175,12 @@ public class BpfMap<K extends Struct, V extends Struct> implements IBpfMap<K, V>
+     @Override
+     public void insertEntry(K key, V value)
+             throws ErrnoException, IllegalStateException {
++        if (mFallbackMap != null) {
++            if (mFallbackMap.putIfAbsent(key, value) != null) {
++                throw new IllegalStateException(key + " already exists");
++            }
++            return;
++        }
+         try {
+             nativeWriteToMapEntry(mMapFd.getFd(), key.writeToBytes(), value.writeToBytes(),
+                     BPF_NOEXIST);
+@@ -162,6 +198,12 @@ public class BpfMap<K extends Struct, V extends Struct> implements IBpfMap<K, V>
+     @Override
+     public void replaceEntry(K key, V value)
+             throws ErrnoException, NoSuchElementException {
++        if (mFallbackMap != null) {
++            if (mFallbackMap.replace(key, value) == null) {
++                throw new NoSuchElementException(key + " not found");
++            }
++            return;
++        }
+         try {
+             nativeWriteToMapEntry(mMapFd.getFd(), key.writeToBytes(), value.writeToBytes(),
+                     BPF_EXIST);
+@@ -181,6 +223,9 @@ public class BpfMap<K extends Struct, V extends Struct> implements IBpfMap<K, V>
+     @Override
+     public boolean insertOrReplaceEntry(K key, V value)
+             throws ErrnoException {
++        if (mFallbackMap != null) {
++            return mFallbackMap.put(key, value) == null;
++        }
+         try {
+             nativeWriteToMapEntry(mMapFd.getFd(), key.writeToBytes(), value.writeToBytes(),
+                     BPF_NOEXIST);
+@@ -207,6 +252,9 @@ public class BpfMap<K extends Struct, V extends Struct> implements IBpfMap<K, V>
+     /** Remove existing key from eBpf map. Return false if map was not modified. */
+     @Override
+     public boolean deleteEntry(K key) throws ErrnoException {
++        if (mFallbackMap != null) {
++            return mFallbackMap.remove(key) != null;
++        }
+         return nativeDeleteMapEntry(mMapFd.getFd(), key.writeToBytes());
+     }
+ 
+@@ -231,12 +279,25 @@ public class BpfMap<K extends Struct, V extends Struct> implements IBpfMap<K, V>
+     @Override
+     public K getNextKey(@NonNull K key) throws ErrnoException {
+         Objects.requireNonNull(key);
++        if (mFallbackMap != null) {
++            Iterator<K> it = mFallbackMap.keySet().iterator();
++            while (it.hasNext()) {
++                if (Objects.equals(it.next(), key)) {
++                    return it.hasNext() ? it.next() : null;
++                }
++            }
++            return null;
++        }
+         return getNextKeyInternal(key);
+     }
+ 
+     /** Get the first key of eBpf map. */
+     @Override
+     public K getFirstKey() throws ErrnoException {
++        if (mFallbackMap != null) {
++            Iterator<K> it = mFallbackMap.keySet().iterator();
++            return it.hasNext() ? it.next() : null;
++        }
+         return getNextKeyInternal(null);
+     }
+ 
+@@ -244,6 +305,9 @@ public class BpfMap<K extends Struct, V extends Struct> implements IBpfMap<K, V>
+     @Override
+     public boolean containsKey(@NonNull K key) throws ErrnoException {
+         Objects.requireNonNull(key);
++        if (mFallbackMap != null) {
++            return mFallbackMap.containsKey(key);
++        }
+ 
+         byte[] rawValue = new byte[mValueSize];
+         return nativeFindMapEntry(mMapFd.getFd(), key.writeToBytes(), rawValue);
+@@ -253,6 +317,9 @@ public class BpfMap<K extends Struct, V extends Struct> implements IBpfMap<K, V>
+     @Override
+     public V getValue(@NonNull K key) throws ErrnoException {
+         Objects.requireNonNull(key);
++        if (mFallbackMap != null) {
++            return mFallbackMap.get(key);
++        }
+ 
+         byte[] rawValue = new byte[mValueSize];
+         if (!nativeFindMapEntry(mMapFd.getFd(), key.writeToBytes(), rawValue)) return null;
+@@ -262,9 +329,48 @@ public class BpfMap<K extends Struct, V extends Struct> implements IBpfMap<K, V>
+         return Struct.parse(mValueClass, buffer);
+     }
+ 
++    @Override
++    public boolean isEmpty() throws ErrnoException {
++        if (mFallbackMap != null) {
++            return mFallbackMap.isEmpty();
++        }
++        return getFirstKey() == null;
++    }
++
++    @Override
++    public void clear() throws ErrnoException {
++        if (mFallbackMap != null) {
++            mFallbackMap.clear();
++            return;
++        }
++        IBpfMap.super.clear();
++    }
++
++    @Override
++    public void forEach(ThrowingBiConsumer<K, V> action) throws ErrnoException {
++        if (mFallbackMap != null) {
++            for (Map.Entry<K, V> entry : mFallbackMap.entrySet()) {
++                action.accept(entry.getKey(), entry.getValue());
++            }
++            return;
++        }
++        IBpfMap.super.forEach(action);
++    }
++
++    @Override
++    public void close() throws IOException {
++        if (mMapFd != null) {
++            mMapFd.close();
++        }
++    }
++
+     /** Synchronize Kernel RCU */
+     public static void synchronizeKernelRCU() throws ErrnoException {
+-        nativeSynchronizeKernelRCU();
++        try {
++            nativeSynchronizeKernelRCU();
++        } catch (ErrnoException e) {
++            Log.w(TAG, "synchronizeKernelRCU failed: " + e.getMessage());
++        }
+     }
+ 
+     private static native int nativeBpfFdGet(String path, int mode, int keySize, int valueSize)
+diff --git a/staticlibs/device/com/android/net/module/util/SingleWriterBpfMap.java b/staticlibs/device/com/android/net/module/util/SingleWriterBpfMap.java
+index a638cc4..03cbc5f 100644
+--- a/staticlibs/device/com/android/net/module/util/SingleWriterBpfMap.java
++++ b/staticlibs/device/com/android/net/module/util/SingleWriterBpfMap.java
+@@ -144,4 +144,10 @@ public class SingleWriterBpfMap<K extends Struct, V extends Struct> extends BpfM
+     public synchronized V getValue(@NonNull K key) throws ErrnoException {
+         return mCache.get(key);
+     }
++
++    @Override
++    public synchronized void clear() throws ErrnoException {
++        super.clear();
++        mCache.clear();
++    }
+ }

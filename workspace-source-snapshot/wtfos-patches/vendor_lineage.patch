@@ -1,0 +1,30 @@
+diff --git a/build/tasks/bacon.mk b/build/tasks/bacon.mk
+index 272a4b8..028c165 100644
+--- a/build/tasks/bacon.mk
++++ b/build/tasks/bacon.mk
+@@ -16,7 +16,7 @@
+ # -----------------------------------------------------------------
+ # Lineage OTA update package
+ 
+-LINEAGE_TARGET_PACKAGE := $(PRODUCT_OUT)/lineage-$(LINEAGE_VERSION).zip
++LINEAGE_TARGET_PACKAGE := $(PRODUCT_OUT)/$(LINEAGE_VERSION).zip
+ 
+ SHA256 := prebuilts/build-tools/path/$(HOST_PREBUILT_TAG)/sha256sum
+ 
+diff --git a/config/version.mk b/config/version.mk
+index 0592641..ae2d97c 100644
+--- a/config/version.mk
++++ b/config/version.mk
+@@ -32,10 +32,10 @@ endif
+ LINEAGE_VERSION_SUFFIX := $(LINEAGE_BUILD_DATE)-$(LINEAGE_BUILDTYPE)$(LINEAGE_EXTRAVERSION)-$(LINEAGE_BUILD)
+ 
+ # Internal version
+-LINEAGE_VERSION := $(PRODUCT_VERSION_MAJOR).$(PRODUCT_VERSION_MINOR)-$(LINEAGE_VERSION_SUFFIX)
++LINEAGE_VERSION := Wtf!OS-$(PRODUCT_VERSION_MAJOR).$(PRODUCT_VERSION_MINOR)-$(LINEAGE_VERSION_SUFFIX)
+ 
+ # Display version
+-LINEAGE_DISPLAY_VERSION := $(PRODUCT_VERSION_MAJOR)-$(LINEAGE_VERSION_SUFFIX)
++LINEAGE_DISPLAY_VERSION := Wtf!OS-$(PRODUCT_VERSION_MAJOR)-$(LINEAGE_VERSION_SUFFIX)
+ 
+ # LineageOS version properties
+ PRODUCT_SYSTEM_PROPERTIES += \

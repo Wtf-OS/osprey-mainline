@@ -1,0 +1,146 @@
+commit a48ab9c9a59770303ba536c9235d72625dc1e005
+Author:     MrBoombastic <contact@amroz.xyz>
+AuthorDate: Fri Oct 9 03:01:18 2026 +0200
+Commit:     MrBoombastic <contact@amroz.xyz>
+CommitDate: Fri Oct 9 03:01:18 2026 +0200
+
+    fix(mainline): deploy strict runtime before init
+---
+ README.md                | 13 +++++++++----
+ component-revisions.json |  2 +-
+ package-permanent.py     | 14 +++++++++++++-
+ prepare-android.py       |  3 +++
+ strict-runtime/mount.sh  | 15 +++++++++++++++
+ 5 files changed, 41 insertions(+), 6 deletions(-)
+
+diff --git a/README.md b/README.md
+index 86ed91b..df3d817 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # Osprey Android 15 mainline
+ 
+-Curated source package through v56. Component commits are pinned in
++Curated source package through v57. Component commits are pinned in
+ component-revisions.json, all on lineage-22.1-mainline. This is a new clean
+ repository: the historical probe repository and its earlier commits are not
+ part of the publication.
+@@ -18,9 +18,14 @@ a complete ROM from nothing. Do not run prepare-android.py without those
+ inputs: it recreates its dedicated ramdisk work directory.
+ 
+ Runtime compatibility fixes: upstream processgroup/RefBase error handling and
+-strict netd BPF/bandwidth initialization have been restored in source. The
+-phone still runs the earlier binaries until a rebuild and deployment.
+-These source changes have not been build- or boot-verified yet.
++strict netd BPF/bandwidth initialization have been restored in source. The rebuilt libraries and netd were deployed and survived a fresh boot on
++osprey: boot_completed=1, Settings and Calculator launch, Wi-Fi has DHCP and
++VALIDATED Internet. xt_policy/xt_u32 modules now load before netd.
++The kernel module build must match the running kernel ABI and release string.
++The v57 package requires strict-runtime binaries in the external staging area;
++strict-runtime/mount.sh here is their source loader.
++Global quota alerts (xt_quota2) and XFRM/IPsec still report errors; quota limits
++and VPN have not been validated. SELinux remains permissive.
+ 
+ Camera, ISP, charging and kernel hardware support remain experimental.
+ Wi-Fi transition networks use WPA2; WPA3-only support is still absent.
+diff --git a/component-revisions.json b/component-revisions.json
+index 8bd8285..a6368b1 100644
+--- a/component-revisions.json
++++ b/component-revisions.json
+@@ -2,7 +2,7 @@
+   {
+     "path": "/home/debian/osprey-port/linux-mainline-osprey",
+     "branch": "lineage-22.1-mainline",
+-    "commit": "5e12a900d44ba21219b1d993c2a5611cb9c8e20a"
++    "commit": "c8b6082adfc8719a73577d64a0b4c66dc27b3aa3"
+   },
+   {
+     "path": "/home/debian/osprey-port/lineage/device/motorola/osprey",
+diff --git a/package-permanent.py b/package-permanent.py
+index d899521..1846962 100644
+--- a/package-permanent.py
++++ b/package-permanent.py
+@@ -20,6 +20,8 @@ scheduling = '--scheduling' in sys.argv[1:]
+ tethering = '--tethering' in sys.argv[1:]
+ wifi_compat = '--wifi-compat' in sys.argv[1:]
+ adb_cmd = '--adb-cmd' in sys.argv[1:]
++strict_runtime = '--strict-runtime' in sys.argv[1:]
++assert not strict_runtime or adb_cmd
+ assert not adb_cmd or wifi_compat
+ assert not wifi_compat or tethering
+ assert not tethering or scheduling
+@@ -61,6 +63,9 @@ if wifi_compat:
+ if adb_cmd:
+     version = 'v56'
+     out = stage / 'permanent-package-v56'
++if strict_runtime:
++    version = 'v57'
++    out = stage / 'permanent-package-v57'
+ out.mkdir(exist_ok=True)
+ sha=lambda b:hashlib.sha256(b).hexdigest()
+ lk=(stage/'lk2nd-fastboot.img').read_bytes()
+@@ -75,6 +80,9 @@ if scheduling:
+ if tethering:
+     android = (stage / 'boot-mainline-android-v52-tethering.img').read_bytes()
+     assert android[:8] == b'ANDROID!'
++if strict_runtime:
++    android = (stage / 'boot-mainline-android-v57-strict-runtime.img').read_bytes()
++    assert android[:8] == b'ANDROID!'
+ assert len(lk)<=512*1024
+ boot=lk.ljust(512*1024,b'\0')+android
+ assert len(boot)<=16*1024*1024
+@@ -118,6 +126,10 @@ if wifi_compat:
+     files['wifi-runtime/OspreyMainlineWifiOverlay.apk'] = (stage / 'wifi-runtime/OspreyMainlineWifiOverlay.apk').read_bytes()
+ if adb_cmd:
+     files['adb-cmd.sh'] = (stage / 'adb-cmd.sh').read_bytes()
++if strict_runtime:
++    for name in ['libprocessgroup.so','libutils.so','netd','netd.rc','mount.sh','xt_policy.ko','xt_u32.ko']:
++        files['strict-runtime/'+name] = (stage.parent / 'strict-runtime' / name).read_bytes()
++    files['strict-runtime/enabled'] = b'1\n'
+ if camera:
+     for p in sorted((stage/'camera-runtime').rglob('*')):
+         assert not p.is_symlink(), p
+@@ -193,7 +205,7 @@ ui 'Original boot backup saved; installing mainline runtime'
+ mkdir "$WORK/runtime"
+ tar -xf "$WORK/runtime.tar" -C "$WORK/runtime"
+ # Reject symlink destinations before copying into the separate test directory.
+-for name in graphics-libs graphics-bin mesa-libs networkstack-runtime wifi-runtime wifi-runtime/product-overlay camera-runtime camera-runtime/lib camera-runtime/lib/libcamera camera-runtime/lib/libcamera/ipa camera-runtime/libexec camera-runtime/libexec/libcamera camera-runtime/share camera-runtime/share/libcamera camera-runtime/share/libcamera/ipa camera-runtime/share/libcamera/ipa/soft camera-runtime/bin; do
++for name in graphics-libs graphics-bin mesa-libs networkstack-runtime wifi-runtime wifi-runtime/product-overlay strict-runtime camera-runtime camera-runtime/lib camera-runtime/lib/libcamera camera-runtime/lib/libcamera/ipa camera-runtime/libexec camera-runtime/libexec/libcamera camera-runtime/share camera-runtime/share/libcamera camera-runtime/share/libcamera/ipa camera-runtime/share/libcamera/ipa/soft camera-runtime/bin; do
+     [ ! -L "$DATA/$name" ] || fail "Symlink destination: $name"
+ done
+ find "$WORK/runtime" -type f | while read file; do
+diff --git a/prepare-android.py b/prepare-android.py
+index 93ba372..ac97a08 100644
+--- a/prepare-android.py
++++ b/prepare-android.py
+@@ -149,6 +149,9 @@ echo 0 >/sys/fs/selinux/enforce
+ echo u:r:init:s0 >/proc/self/attr/current
+ echo 'OSPREY ANDROID: entering Android 15 second-stage init'
+ export LD_LIBRARY_PATH=/system/lib:/system/lib/bootstrap
++if [ -f /data/strict-runtime/enabled ]; then
++    LD_LIBRARY_PATH=/sbin /sbin/sh /data/strict-runtime/mount.sh || exit 1
++fi
+ exec /system/bin/init second_stage
+ '''
+ # vold sees only RAM data, no eMMC partitions or removable disk sources.
+diff --git a/strict-runtime/mount.sh b/strict-runtime/mount.sh
+new file mode 100644
+index 0000000..d535384
+--- /dev/null
++++ b/strict-runtime/mount.sh
+@@ -0,0 +1,15 @@
++#!/sbin/sh
++set -e
++export LD_LIBRARY_PATH=/sbin
++[ -f /data/strict-runtime/enabled ] || exit 0
++for name in xt_policy xt_u32; do
++    if ! /sbin/toybox grep -q "^$name " /proc/modules; then
++        /sbin/toybox insmod /data/strict-runtime/$name.ko
++    fi
++done
++for name in libprocessgroup.so libutils.so; do
++    [ -s /data/strict-runtime/$name ]
++    /sbin/toybox mount --bind /data/strict-runtime/$name /system/lib/$name
++done
++/sbin/toybox mount --bind /data/strict-runtime/netd /system/bin/netd
++/sbin/toybox mount --bind /data/strict-runtime/netd.rc /system/etc/init/netd.rc

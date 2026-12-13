@@ -1,0 +1,12 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<manifest>
+    <remote name="chil360" fetch="https://github.com/chil360/" />
+
+    
+    <project name="android_device_motorola_osprey" path="device/motorola/osprey" remote="wtfos" revision="e6465df1791dfaec1c3b937b7ec1c0fd3cd82d5f" />
+    <project name="android_device_motorola_msm8916-common" path="device/motorola/msm8916-common" remote="wtfos" revision="d8b3f2ee47ff932d0154acd3f614f5f22bdbd6b2" />
+    <project name="android_kernel_motorola_msm8916" path="kernel/motorola/msm8916" remote="wtfos" revision="89243bedd2ef371f8c6c2fd869e2336c7d787a82" />
+    <project name="proprietary_vendor_motorola" path="vendor/motorola" remote="chil360" revision="792ec73afd730579f06f6ecdc9bd65b2f1df7853" />
+    <remote name="lineage" fetch="https://github.com/LineageOS/" />
+    <project name="android_system_tools_dtbtool" path="system/tools/dtbtool" remote="lineage" revision="ffd4bcb0e07a135e9bb65b07e33f6c8f5f1c47b9" />
+<remote name="wtfos" fetch="https://github.com/Wtf-OS/" /></manifest>

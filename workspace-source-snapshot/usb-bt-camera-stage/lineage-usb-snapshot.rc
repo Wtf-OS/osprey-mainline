@@ -1,0 +1,9 @@
+service lineage-usb-snapshot /system/bin/sh /vendor/bin/lineage-usb-snapshot.sh
+    class core
+    disabled
+    oneshot
+    user root
+    group root log
+
+on property:sys.boot_completed=1
+    start lineage-usb-snapshot

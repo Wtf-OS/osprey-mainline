@@ -1,0 +1,39 @@
+diff --git a/audio/common/all-versions/default/service/service.cpp b/audio/common/all-versions/default/service/service.cpp
+index 1557a95..c5b76d6 100644
+--- a/audio/common/all-versions/default/service/service.cpp
++++ b/audio/common/all-versions/default/service/service.cpp
+@@ -75,10 +75,6 @@ static bool registerExternalServiceImplementation(const std::string& libName,
+ int main(int /* argc */, char* /* argv */ []) {
+     signal(SIGPIPE, SIG_IGN);
+ 
+-    if (::android::ProcessState::isVndservicemanagerEnabled()) {
+-        ::android::ProcessState::initWithDriver("/dev/vndbinder");
+-        ::android::ProcessState::self()->startThreadPool();
+-    }
+ 
+     ABinderProcess_setThreadPoolMaxThreadCount(1);
+     ABinderProcess_startThreadPool();
+diff --git a/camera/provider/2.4/default/LegacyCameraProviderImpl_2_4.cpp b/camera/provider/2.4/default/LegacyCameraProviderImpl_2_4.cpp
+index 80bcb4d..7f0a1d1 100644
+--- a/camera/provider/2.4/default/LegacyCameraProviderImpl_2_4.cpp
++++ b/camera/provider/2.4/default/LegacyCameraProviderImpl_2_4.cpp
+@@ -519,7 +519,11 @@ Return<void> LegacyCameraProviderImpl_2_4::getVendorTags(
+ Return<void> LegacyCameraProviderImpl_2_4::getCameraIdList(
+         ICameraProvider::getCameraIdList_cb _hidl_cb) {
+     std::vector<hidl_string> deviceNameList;
++    ALOGE("CamPrvdrDBG: getCameraIdList mCameraDeviceNames=%zu mLegacyCameras=%zu",
++            mCameraDeviceNames.size(), mLegacyCameras.size());
+     for (auto const& deviceNamePair : mCameraDeviceNames) {
++        ALOGE("CamPrvdrDBG: entry id=%s name=%s status=%d", deviceNamePair.first.c_str(),
++                deviceNamePair.second.c_str(), (int)mCameraStatusMap[deviceNamePair.first]);
+         if (!mLegacyCameras.contains(std::stoi(deviceNamePair.first))) {
+             // External camera devices must be reported through the device status change callback,
+             // not in this list.
+@@ -544,6 +548,7 @@ Return<void> LegacyCameraProviderImpl_2_4::isSetTorchModeSupported(
+ Return<void> LegacyCameraProviderImpl_2_4::getCameraDeviceInterface_V1_x(
+         const hidl_string& cameraDeviceName,
+         ICameraProvider::getCameraDeviceInterface_V1_x_cb _hidl_cb)  {
++    ALOGE("CamPrvdrDBG: getCameraDeviceInterface_V1_x name=%s", cameraDeviceName.c_str());
+     std::string cameraId, deviceVersion;
+     bool match = matchDeviceName(cameraDeviceName, &deviceVersion, &cameraId);
+     if (!match) {

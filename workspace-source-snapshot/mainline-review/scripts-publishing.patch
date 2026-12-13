@@ -1,0 +1,119 @@
+commit ff345ed416fb836d3b6d9fa2dcb4a358ddadbe19
+Author:     MrBoombastic <contact@amroz.xyz>
+AuthorDate: Fri Oct 9 02:37:16 2026 +0200
+Commit:     MrBoombastic <contact@amroz.xyz>
+CommitDate: Fri Oct 9 02:37:16 2026 +0200
+
+    build(mainline): add verified GitHub publication
+---
+ .gitignore          |  1 +
+ publish-mainline.py | 90 +++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 91 insertions(+)
+
+diff --git a/.gitignore b/.gitignore
+index 745afaf..7fc0a2b 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,5 +1,6 @@
+ /*
+ !/.gitignore
++!/publish-mainline.py
+ !/CAMERA-REVIEW.md
+ !/PERFORMANCE-v26.md
+ !/README.md
+diff --git a/publish-mainline.py b/publish-mainline.py
+new file mode 100644
+index 0000000..3af255a
+--- /dev/null
++++ b/publish-mainline.py
+@@ -0,0 +1,90 @@
++from pathlib import Path
++import json, os, subprocess, urllib.request, urllib.error, sys
++import time
++
++stage = Path('/mnt/c/Users/mrtol/AndroidStudioProjects/osprey/mainline-probe')
++base = Path('/home/debian/osprey-port/lineage')
++helper = '!"/mnt/c/Program Files/Git/mingw64/bin/git-credential-manager.exe"'
++env = dict(os.environ, GCM_INTERACTIVE='never', GIT_TERMINAL_PROMPT='0')
++git = ['git','-c','credential.helper=','-c','credential.helper='+helper]
++credential = subprocess.check_output([*git,'credential','fill'], input='protocol=https\nhost=github.com\n\n', text=True, env=env)
++fields = dict(line.split('=',1) for line in credential.splitlines() if '=' in line)
++def api(endpoint, data=None):
++    request = urllib.request.Request('https://api.github.com/'+endpoint,
++        data=None if data is None else json.dumps(data).encode(),
++        headers={'Authorization':'Bearer '+fields['password'], 'Accept':'application/vnd.github+json', 'User-Agent':'osprey-mainline', 'Content-Type':'application/json'})
++    with urllib.request.urlopen(request, timeout=30) as response: return json.load(response)
++
++plans = [
++    ('/home/debian/osprey-port/linux-mainline-osprey','android_kernel_motorola_msm8916_mainline','msm8916-mainline/linux'),
++    (str(base/'device/motorola/osprey'),'android_device_motorola_osprey',None),
++    (str(base/'device/motorola/msm8916-common'),'android_device_motorola_msm8916-common',None),
++    (str(base/'external/mesa3d'),'android_external_mesa3d','LineageOS/android_external_mesa3d'),
++    (str(base/'external/minigbm'),'android_external_minigbm','LineageOS/android_external_minigbm'),
++    (str(base/'external/drm_hwcomposer'),'android_external_drm_hwcomposer','LineageOS/android_external_drm_hwcomposer'),
++    (str(base/'frameworks/base'),'android_frameworks_base',None),
++    (str(base/'system/libhidl'),'android_system_libhidl',None),
++    (str(base/'system/memory/lmkd'),'android_system_memory_lmkd','LineageOS/android_system_memory_lmkd'),
++    (str(base/'frameworks/opt/net/wifi'),'android_frameworks_opt_net_wifi','LineageOS/android_frameworks_opt_net_wifi'),
++    (str(base/'hardware/interfaces'),'android_hardware_interfaces',None),
++    ('/home/debian/osprey-port/libcamera-osprey','libcamera-osprey','libcamera-org/libcamera'),
++    (str(base/'system/core'),'android_system_core','LineageOS/android_system_core'),
++    (str(base/'system/netd'),'android_system_netd','LineageOS/android_system_netd'),
++    (str(stage),'osprey-mainline',None),
++]
++if '--inspect' in sys.argv:
++    for path, name, upstream in plans:
++        destination='Wtf-OS/'+name
++        try:
++            meta=api('repos/'+destination)
++            print(destination, 'exists', 'push='+str(meta.get('permissions',{}).get('push')), flush=True)
++        except urllib.error.HTTPError as error:
++            if error.code != 404: raise RuntimeError('Metadata HTTP '+str(error.code)) from None
++            if upstream:
++                try:
++                    meta=api('repos/'+upstream)
++                    print(destination, 'missing; upstream',meta['full_name'],flush=True)
++                except urllib.error.HTTPError as error:
++                    print(destination,'missing; upstream HTTP',error.code,flush=True)
++            else: print(destination,'missing; new source repository',flush=True)
++    raise SystemExit()
++
++if '--create-remotes' in sys.argv:
++    standalone={'android_external_minigbm','android_external_drm_hwcomposer','osprey-mainline'}
++    for path, name, upstream in plans:
++        destination='Wtf-OS/'+name
++        try: meta=api('repos/'+destination)
++        except urllib.error.HTTPError as error:
++            if error.code != 404: raise RuntimeError('Metadata HTTP '+str(error.code)) from None
++            print('Creating '+destination,flush=True)
++            if name in standalone:
++                meta=api('orgs/Wtf-OS/repos', {'name':name,'private':False,'description':'Experimental Moto G3 osprey Android 15 mainline port; lineage-22.1-mainline sources','auto_init':False})
++            else:
++                assert upstream
++                meta=api('repos/'+upstream+'/forks', {'organization':'Wtf-OS','name':name,'default_branch_only':False})
++                time.sleep(3)
++                meta=api('repos/'+destination)
++        assert meta.get('permissions',{}).get('push'), destination
++        url='https://github.com/'+destination+'.git'
++        remotes=subprocess.check_output(['git','-C',path,'remote'],text=True).splitlines()
++        if 'wtfos' not in remotes: subprocess.run(['git','-C',path,'remote','add','wtfos',url],check=True)
++        else: assert subprocess.check_output(['git','-C',path,'remote','get-url','wtfos'],text=True).strip() == url
++    raise SystemExit()
++if '--push-existing' in sys.argv or '--push-all' in sys.argv:
++    published=[]
++    for path, name, upstream in plans:
++        if '--push-existing' in sys.argv and (upstream or path == str(stage)): continue
++        destination='Wtf-OS/'+name
++        meta=api('repos/'+destination)
++        assert meta.get('permissions',{}).get('push'), destination
++        assert subprocess.check_output(['git','-C',path,'branch','--show-current'],text=True).strip() == 'lineage-22.1-mainline'
++        url='https://github.com/'+destination+'.git'
++        assert subprocess.check_output(['git','-C',path,'remote','get-url','wtfos'],text=True).strip() == url
++        print('Pushing '+destination,flush=True)
++        subprocess.run([*git,'-C',path,'push','-u','wtfos','lineage-22.1-mainline:refs/heads/lineage-22.1-mainline'],env=env,check=True)
++        head=subprocess.check_output(['git','-C',path,'rev-parse','HEAD'],text=True).strip()
++        assert api('repos/'+destination+'/git/ref/heads/lineage-22.1-mainline')['object']['sha'] == head
++        published.append({'path':path,'repository':destination,'commit':head,'verified':True})
++        (stage/'mainline-published.json').write_text(json.dumps(published,indent=2)+'\n')
++    raise SystemExit()
++raise SystemExit('Choose --inspect or --push-existing')

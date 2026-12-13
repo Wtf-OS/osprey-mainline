@@ -1,0 +1,61 @@
+[
+  {
+    "path": "frameworks/native",
+    "source_commit": "7a0527c3e6e841f5c34cf48acb85b4a9587609f9",
+    "status": "applied"
+  },
+  {
+    "path": "frameworks/av",
+    "source_commit": "ea2c16eb0d8037693028dfe486e2a20a21f24071",
+    "status": "already-upstream: memfd_create/ftruncate64 permitted"
+  },
+  {
+    "path": "system/core",
+    "source_commit": "29f1ceb707758bd4d887b4eb7b5ff409ef6e9f99",
+    "status": "adapted: Android Common ioctl detection replaced by guarded POSIX check"
+  },
+  {
+    "path": "system/libhidl",
+    "source_commit": "b6efd8403735aed845f9f6d10e3b1d3cd2addb76",
+    "status": "applied"
+  },
+  {
+    "path": "system/memory/lmkd",
+    "source_commit": "ebd6064dee7a652f9537d95f0e7f002cbb3faa49",
+    "status": "applied"
+  },
+  {
+    "path": "external/mesa3d",
+    "source_commit": "b06f7d4f5032fe4869a49f60c3672ad52565ee5b",
+    "status": "applied"
+  },
+  {
+    "path": "external/minigbm",
+    "source_commit": "3c2309eba153f88c8c902bdbb81000004c97e48f",
+    "status": "applied"
+  },
+  {
+    "path": "external/drm_hwcomposer",
+    "source_commit": "ca10cbbe74feb2d2f1854fb0ffbf7118730e18d2",
+    "status": "applied"
+  },
+  {
+    "path": "frameworks/opt/net/wifi",
+    "source_commit": "03ef316229edac11b332ee5b40cea9c899fa0051",
+    "status": "applied"
+  },
+  {
+    "path": "hardware/interfaces",
+    "source_commit": "121376f99d2f5a570c710d94a92c92d7363d8b19",
+    "status": "already-upstream: rfkill unblocked before HCI_USER"
+  },
+  {
+    "path": "frameworks/base",
+    "source_commit": "85e3b27e2e6a0a05aca866c07ad8785cbda4640d",
+    "status": "not-carried: workaround for mixed Android 15 boot-framework/services flags"
+  },
+  {
+    "path": "external/swiftshader",
+    "status": "applied"
+  }
+]

@@ -1,0 +1,112 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index 4d7e171..f6fb731 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -15,9 +15,11 @@
+     <uses-permission android:name="android.permission.BIND_WALLPAPER" />
+     <uses-permission android:name="android.permission.CAMERA" />
+     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+     <uses-permission android:name="android.permission.INTERNET" />
+     <uses-permission android:name="android.permission.NFC" />
+     <uses-permission android:name="android.permission.READ_SYNC_SETTINGS" />
++    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+     <uses-permission android:name="android.permission.SET_WALLPAPER" />
+@@ -163,6 +165,7 @@
+                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+             </intent-filter>
+         </receiver>
++            <service android:name="com.android.camera.processing.ProcessingService" android:exported="false" android:foregroundServiceType="shortService" />
+     </application>
+ 
+ </manifest>
+diff --git a/src/com/android/camera/processing/ProcessingService.java b/src/com/android/camera/processing/ProcessingService.java
+index 1e48095..8f9d826 100644
+--- a/src/com/android/camera/processing/ProcessingService.java
++++ b/src/com/android/camera/processing/ProcessingService.java
+@@ -128,16 +128,17 @@ public class ProcessingService extends Service implements ProgressListener {
+             mWakeLock.release();
+         }
+         LocalBroadcastManager.getInstance(this).unregisterReceiver(mServiceController);
+-        stopForeground(true);
++        // No stopForeground: we never go foreground (legacy, no FGS permission).
+     }
+ 
+     @Override
+     public int onStartCommand(Intent intent, int flags, int startId) {
+-        Log.d(TAG, "Starting in foreground.");
++        Log.d(TAG, "Starting without foreground (legacy FGS not available).");
+ 
+-        // We need to start this service in foreground so that it's not getting
+-        // killed easily when memory pressure is building up.
+-        startForeground(CAMERA_NOTIFICATION_ID, mNotificationBuilder.build());
++        // Do NOT call startForeground: this legacy app has no FOREGROUND_SERVICE
++        // grant on updated installs and its notification is invalid on API 35
++        // (system would schedule-crash the app, uncatchable). The wake lock
++        // plus foreground activity keep the process alive during photo save.
+ 
+         asyncProcessAllTasksAndShutdown();
+ 
+diff --git a/src/com/android/camera/processing/ProcessingServiceManager.java b/src/com/android/camera/processing/ProcessingServiceManager.java
+index 810c71e..2210a80 100644
+--- a/src/com/android/camera/processing/ProcessingServiceManager.java
++++ b/src/com/android/camera/processing/ProcessingServiceManager.java
+@@ -156,7 +156,28 @@ public class ProcessingServiceManager implements ProcessingTaskConsumer {
+      * itself automatically and call #stitchingFinished().
+      */
+     private void startService() {
+-        mAppContext.startService(new Intent(mAppContext, ProcessingService.class));
+-        mServiceRunning = true;
++        try {
++            mAppContext.startService(new Intent(mAppContext, ProcessingService.class));
++            mServiceRunning = true;
++        } catch (Throwable t) {
++            Log.e(TAG, "Failed to start ProcessingService via intent, executing inline fallback thread", t);
++            mServiceRunning = true;
++            new Thread("FallbackProcessingThread") {
++                @Override
++                public void run() {
++                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
++                    ProcessingTask task;
++                    while ((task = popNextSession()) != null) {
++                        com.android.camera.session.CaptureSession session = task.getSession();
++                        if (session == null) {
++                            session = com.android.camera.app.CameraServicesImpl.instance().getCaptureSessionManager().createNewSession(task.getName(), 0, task.getLocation());
++                        }
++                        Log.d(TAG, "Fallback processing task: " + task.getName());
++                        task.process(mAppContext, com.android.camera.app.CameraServicesImpl.instance(), session);
++                    }
++                    mServiceRunning = false;
++                }
++            }.start();
++        }
+     }
+ }
+diff --git a/src/com/android/camera/util/ExifUtil.java b/src/com/android/camera/util/ExifUtil.java
+index 5fae249..c32a13e 100644
+--- a/src/com/android/camera/util/ExifUtil.java
++++ b/src/com/android/camera/util/ExifUtil.java
+@@ -169,17 +169,17 @@ public class ExifUtil {
+ 
+         // Flash mode
+         Integer flashMode = result.get(CaptureResult.FLASH_MODE);
+-        if (flashMode == CaptureResult.FLASH_MODE_OFF) {
++        if (flashMode != null && flashMode == CaptureResult.FLASH_MODE_OFF) {
+             addExifTag(ExifInterface.TAG_FLASH, ExifInterface.Flash.DID_NOT_FIRE);
+-        } else {
++        } else if (flashMode != null) {
+             addExifTag(ExifInterface.TAG_FLASH, ExifInterface.Flash.FIRED);
+         }
+ 
+         // White balance
+         Integer whiteBalanceMode = result.get(CaptureResult.CONTROL_AWB_MODE);
+-        if (whiteBalanceMode == CaptureResult.CONTROL_AWB_MODE_OFF) {
++        if (whiteBalanceMode != null && whiteBalanceMode == CaptureResult.CONTROL_AWB_MODE_OFF) {
+             addExifTag(ExifInterface.TAG_WHITE_BALANCE, ExifInterface.WhiteBalance.MANUAL);
+-        } else {
++        } else if (whiteBalanceMode != null) {
+             addExifTag(ExifInterface.TAG_WHITE_BALANCE, ExifInterface.WhiteBalance.AUTO);
+         }
+ 

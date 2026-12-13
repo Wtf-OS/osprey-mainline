@@ -1,0 +1,12 @@
+diff --git a/rootdir/etc/fstab.qcom b/rootdir/etc/fstab.qcom
+--- a/rootdir/etc/fstab.qcom
++++ b/rootdir/etc/fstab.qcom
+@@ -10 +10 @@
+-/dev/block/bootdevice/by-name/userdata       /data               f2fs    rw,nosuid,nodev,noatime,nodiratime,inline_xattr,inline_data          wait,check,latemount,formattable,quota,reservedsize=128M
++/dev/block/bootdevice/by-name/userdata       /data               ext4    rw,nosuid,nodev,noatime,nodiratime,barrier=1,data=ordered           wait,latemount,formattable,reservedsize=128M
+diff --git a/rootdir/etc/fstab.full b/rootdir/etc/fstab.full
+--- a/rootdir/etc/fstab.full
++++ b/rootdir/etc/fstab.full
+@@ -10 +10 @@
+-/dev/block/bootdevice/by-name/userdata       /data               f2fs    rw,nosuid,nodev,noatime,nodiratime,inline_xattr,inline_data          wait,check,latemount,formattable,quota,reservedsize=128M
++/dev/block/bootdevice/by-name/userdata       /data               ext4    rw,nosuid,nodev,noatime,nodiratime,barrier=1,data=ordered           wait,latemount,formattable,reservedsize=128M

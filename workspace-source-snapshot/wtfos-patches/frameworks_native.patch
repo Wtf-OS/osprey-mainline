@@ -1,0 +1,259 @@
+diff --git a/libs/gui/Surface.cpp b/libs/gui/Surface.cpp
+index 66e7ddd..b6526e3 100644
+--- a/libs/gui/Surface.cpp
++++ b/libs/gui/Surface.cpp
+@@ -1326,6 +1326,16 @@ int Surface::queueBuffers(const std::vector<BatchQueuedBuffer>& buffers)
+     return err;
+ }
+ 
++#if COM_ANDROID_GRAPHICS_LIBGUI_FLAGS(WB_PLATFORM_API_IMPROVEMENTS)
++int Surface::queueBuffer(android_native_buffer_t* buffer, int fenceFd) {
++    return queueBuffer(buffer, fenceFd, nullptr);
++}
++
++int Surface::queueBuffers(const std::vector<BatchQueuedBuffer>& buffers) {
++    return queueBuffers(buffers, nullptr);
++}
++#endif
++
+ #else
+ 
+ int Surface::queueBuffer(android_native_buffer_t* buffer, int fenceFd) {
+diff --git a/libs/gui/include/gui/Surface.h b/libs/gui/include/gui/Surface.h
+index 14a3513..135403e 100644
+--- a/libs/gui/include/gui/Surface.h
++++ b/libs/gui/include/gui/Surface.h
+@@ -370,11 +370,10 @@ private:
+ protected:
+     virtual int dequeueBuffer(ANativeWindowBuffer** buffer, int* fenceFd);
+     virtual int cancelBuffer(ANativeWindowBuffer* buffer, int fenceFd);
++    virtual int queueBuffer(ANativeWindowBuffer* buffer, int fenceFd);
+ #if COM_ANDROID_GRAPHICS_LIBGUI_FLAGS(WB_PLATFORM_API_IMPROVEMENTS)
+     virtual int queueBuffer(ANativeWindowBuffer* buffer, int fenceFd,
+-                            SurfaceQueueBufferOutput* surfaceOutput = nullptr);
+-#else
+-    virtual int queueBuffer(ANativeWindowBuffer* buffer, int fenceFd);
++                            SurfaceQueueBufferOutput* surfaceOutput);
+ #endif // COM_ANDROID_GRAPHICS_LIBGUI_FLAGS(WB_PLATFORM_API_IMPROVEMENTS)
+     virtual int perform(int operation, va_list args);
+     virtual int setSwapInterval(int interval);
+@@ -456,12 +455,11 @@ public:
+         int fenceFd = -1;
+         nsecs_t timestamp = NATIVE_WINDOW_TIMESTAMP_AUTO;
+     };
+-#if COM_ANDROID_GRAPHICS_LIBGUI_FLAGS(WB_PLATFORM_API_IMPROVEMENTS)
+-    virtual int queueBuffers(const std::vector<BatchQueuedBuffer>& buffers,
+-                             std::vector<SurfaceQueueBufferOutput>* queueBufferOutputs = nullptr);
+-#else
+     virtual int queueBuffers(
+             const std::vector<BatchQueuedBuffer>& buffers);
++#if COM_ANDROID_GRAPHICS_LIBGUI_FLAGS(WB_PLATFORM_API_IMPROVEMENTS)
++    virtual int queueBuffers(const std::vector<BatchQueuedBuffer>& buffers,
++                             std::vector<SurfaceQueueBufferOutput>* queueBufferOutputs);
+ #endif // COM_ANDROID_GRAPHICS_LIBGUI_FLAGS(WB_PLATFORM_API_IMPROVEMENTS)
+ 
+ protected:
+diff --git a/libs/renderengine/skia/compat/GaneshBackendTexture.cpp b/libs/renderengine/skia/compat/GaneshBackendTexture.cpp
+index 88282e7..66480c4 100644
+--- a/libs/renderengine/skia/compat/GaneshBackendTexture.cpp
++++ b/libs/renderengine/skia/compat/GaneshBackendTexture.cpp
+@@ -55,7 +55,7 @@ GaneshBackendTexture::GaneshBackendTexture(sk_sp<GrDirectContext> grContext,
+                                                              desc.height, &mDeleteProc,
+                                                              &mUpdateProc, &mImageCtx,
+                                                              createProtectedImage, backendFormat,
+-                                                             isOutputBuffer);
++                                                             true); // Use GL_TEXTURE_2D for legacy Adreno EGLImage input.
+     } else if (graphicsApi == GrBackendApi::kVulkan) {
+         backendFormat = GrAHardwareBufferUtils::GetVulkanBackendFormat(grContext.get(), buffer,
+                                                                        desc.format, false);
+diff --git a/services/surfaceflinger/ScreenCaptureOutput.cpp b/services/surfaceflinger/ScreenCaptureOutput.cpp
+index 41a9a1b..282daa1 100644
+--- a/services/surfaceflinger/ScreenCaptureOutput.cpp
++++ b/services/surfaceflinger/ScreenCaptureOutput.cpp
+@@ -27,11 +27,11 @@ namespace android {
+ 
+ std::shared_ptr<ScreenCaptureOutput> createScreenCaptureOutput(ScreenCaptureOutputArgs args) {
+     std::shared_ptr<ScreenCaptureOutput> output = compositionengine::impl::createOutputTemplated<
+-            ScreenCaptureOutput, compositionengine::CompositionEngine, const RenderArea&,
++            ScreenCaptureOutput, compositionengine::CompositionEngine, std::shared_ptr<const RenderArea>,
+             const compositionengine::Output::ColorProfile&,
+             bool>(args.compositionEngine, args.renderArea, args.colorProfile, args.regionSampling,
+                   args.dimInGammaSpaceForEnhancedScreenshots, args.enableLocalTonemapping);
+-    output->editState().isSecure = args.renderArea.isSecure();
++    output->editState().isSecure = args.renderArea ? args.renderArea->isSecure() : false;
+     output->editState().isProtected = args.isProtected;
+     output->setCompositionEnabled(true);
+     output->setLayerFilter({args.layerStack});
+@@ -45,16 +45,18 @@ std::shared_ptr<ScreenCaptureOutput> createScreenCaptureOutput(ScreenCaptureOutp
+                     .setHasWideColorGamut(true)
+                     .Build()));
+ 
+-    const Rect& sourceCrop = args.renderArea.getSourceCrop();
++    const Rect& sourceCrop = args.renderArea ? args.renderArea->getSourceCrop() : Rect();
+     const ui::Rotation orientation = ui::ROTATION_0;
+     output->setDisplaySize({sourceCrop.getWidth(), sourceCrop.getHeight()});
+     output->setProjection(orientation, sourceCrop,
+-                          {args.renderArea.getReqWidth(), args.renderArea.getReqHeight()});
++                          args.renderArea ? Rect(args.renderArea->getReqWidth(), args.renderArea->getReqHeight()) : Rect());
+ 
+     {
+         std::string name = args.regionSampling ? "RegionSampling" : "ScreenCaptureOutput";
+-        if (auto displayDevice = args.renderArea.getDisplayDevice()) {
+-            base::StringAppendF(&name, " for %" PRIu64, displayDevice->getId().value);
++        if (args.renderArea) {
++            if (auto displayDevice = args.renderArea->getDisplayDevice()) {
++                base::StringAppendF(&name, " for %" PRIu64, displayDevice->getId().value);
++            }
+         }
+         output->setName(name);
+     }
+@@ -62,10 +64,10 @@ std::shared_ptr<ScreenCaptureOutput> createScreenCaptureOutput(ScreenCaptureOutp
+ }
+ 
+ ScreenCaptureOutput::ScreenCaptureOutput(
+-        const RenderArea& renderArea, const compositionengine::Output::ColorProfile& colorProfile,
++        std::shared_ptr<const RenderArea> renderArea, const compositionengine::Output::ColorProfile& colorProfile,
+         bool regionSampling, bool dimInGammaSpaceForEnhancedScreenshots,
+         bool enableLocalTonemapping)
+-      : mRenderArea(renderArea),
++      : mRenderArea(std::move(renderArea)),
+         mColorProfile(colorProfile),
+         mRegionSampling(regionSampling),
+         mDimInGammaSpaceForEnhancedScreenshots(dimInGammaSpaceForEnhancedScreenshots),
+@@ -81,7 +83,7 @@ renderengine::DisplaySettings ScreenCaptureOutput::generateClientCompositionDisp
+         const std::shared_ptr<renderengine::ExternalTexture>& buffer) const {
+     auto clientCompositionDisplay =
+             compositionengine::impl::Output::generateClientCompositionDisplaySettings(buffer);
+-    clientCompositionDisplay.clip = mRenderArea.getSourceCrop();
++    clientCompositionDisplay.clip = mRenderArea ? mRenderArea->getSourceCrop() : Rect();
+ 
+     auto renderIntent = static_cast<ui::RenderIntent>(clientCompositionDisplay.renderIntent);
+     if (mDimInGammaSpaceForEnhancedScreenshots && renderIntent != ui::RenderIntent::COLORIMETRIC &&
+@@ -129,14 +131,14 @@ ScreenCaptureOutput::generateClientCompositionRequests(
+         }
+     }
+ 
+-    Rect sourceCrop = mRenderArea.getSourceCrop();
++    Rect sourceCrop = mRenderArea ? mRenderArea->getSourceCrop() : Rect();
+     compositionengine::LayerFE::LayerSettings fillLayer;
+     fillLayer.source.buffer.buffer = nullptr;
+     fillLayer.source.solidColor = half3(0.0f, 0.0f, 0.0f);
+     fillLayer.geometry.boundaries =
+             FloatRect(static_cast<float>(sourceCrop.left), static_cast<float>(sourceCrop.top),
+                       static_cast<float>(sourceCrop.right), static_cast<float>(sourceCrop.bottom));
+-    fillLayer.alpha = half(RenderArea::getCaptureFillValue(mRenderArea.getCaptureFill()));
++    fillLayer.alpha = mRenderArea ? half(RenderArea::getCaptureFillValue(mRenderArea->getCaptureFill())) : half(0.0f);
+     clientCompositionLayers.insert(clientCompositionLayers.begin(), fillLayer);
+ 
+     return clientCompositionLayers;
+diff --git a/services/surfaceflinger/ScreenCaptureOutput.h b/services/surfaceflinger/ScreenCaptureOutput.h
+index c233ead..267e503 100644
+--- a/services/surfaceflinger/ScreenCaptureOutput.h
++++ b/services/surfaceflinger/ScreenCaptureOutput.h
+@@ -28,7 +28,7 @@ namespace android {
+ struct ScreenCaptureOutputArgs {
+     const compositionengine::CompositionEngine& compositionEngine;
+     const compositionengine::Output::ColorProfile& colorProfile;
+-    const RenderArea& renderArea;
++    std::shared_ptr<const RenderArea> renderArea;
+     ui::LayerStack layerStack;
+     std::shared_ptr<renderengine::ExternalTexture> buffer;
+     float sdrWhitePointNits;
+@@ -48,7 +48,7 @@ struct ScreenCaptureOutputArgs {
+ // SurfaceFlinger::captureLayers and SurfaceFlinger::captureDisplay.
+ class ScreenCaptureOutput : public compositionengine::impl::Output {
+ public:
+-    ScreenCaptureOutput(const RenderArea& renderArea,
++    ScreenCaptureOutput(std::shared_ptr<const RenderArea> renderArea,
+                         const compositionengine::Output::ColorProfile& colorProfile,
+                         bool regionSampling, bool dimInGammaSpaceForEnhancedScreenshots,
+                         bool enableLocalTonemapping);
+@@ -65,7 +65,7 @@ protected:
+             const std::shared_ptr<renderengine::ExternalTexture>& buffer) const override;
+ 
+ private:
+-    const RenderArea& mRenderArea;
++    const std::shared_ptr<const RenderArea> mRenderArea;
+     const compositionengine::Output::ColorProfile& mColorProfile;
+     const bool mRegionSampling;
+     const bool mDimInGammaSpaceForEnhancedScreenshots;
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index 23a2f9f..0bf6c14 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -7360,7 +7360,7 @@ ftl::SharedFuture<FenceResult> SurfaceFlinger::captureScreenshot(
+     SFTRACE_CALL();
+ 
+     ScreenCaptureResults captureResults;
+-    std::unique_ptr<const RenderArea> renderArea =
++    std::shared_ptr<const RenderArea> renderArea =
+             std::visit([](auto&& arg) -> std::unique_ptr<RenderArea> { return arg.build(); },
+                        renderAreaBuilder);
+ 
+@@ -7378,7 +7378,7 @@ ftl::SharedFuture<FenceResult> SurfaceFlinger::captureScreenshot(
+     // Empty vector needed to pass into renderScreenImpl for legacy path
+     std::vector<std::pair<Layer*, sp<android::LayerFE>>> layers;
+     ftl::SharedFuture<FenceResult> renderFuture =
+-            renderScreenImpl(renderArea.get(), buffer, regionSampling, grayscale, isProtected,
++            renderScreenImpl(renderArea, buffer, regionSampling, grayscale, isProtected,
+                              attachGainmap, captureResults, displayState, layers, layerFEs);
+ 
+     if (captureResults.capturedHdrLayers && attachGainmap &&
+@@ -7413,7 +7413,7 @@ ftl::SharedFuture<FenceResult> SurfaceFlinger::captureScreenshot(
+                                                                  Usage::WRITEABLE);
+             ScreenCaptureResults unusedResults;
+             ftl::SharedFuture<FenceResult> hdrRenderFuture =
+-                    renderScreenImpl(renderArea.get(), hdrTexture, regionSampling, grayscale,
++                    renderScreenImpl(renderArea, hdrTexture, regionSampling, grayscale,
+                                      isProtected, attachGainmap, unusedResults, displayState,
+                                      layers, layerFEs);
+ 
+@@ -7479,7 +7479,7 @@ ftl::SharedFuture<FenceResult> SurfaceFlinger::captureScreenshotLegacy(
+         auto displayState = getDisplayStateFromRenderAreaBuilder(renderAreaBuilder);
+ 
+         ScreenCaptureResults captureResults;
+-        std::unique_ptr<const RenderArea> renderArea =
++        std::shared_ptr<const RenderArea> renderArea =
+                 std::visit([](auto&& arg) -> std::unique_ptr<RenderArea> { return arg.build(); },
+                            renderAreaBuilder);
+ 
+@@ -7494,7 +7494,7 @@ ftl::SharedFuture<FenceResult> SurfaceFlinger::captureScreenshotLegacy(
+ 
+         auto layerFEs = extractLayerFEs(layers);
+         ftl::SharedFuture<FenceResult> renderFuture =
+-                renderScreenImpl(renderArea.get(), buffer, regionSampling, grayscale, isProtected,
++                renderScreenImpl(renderArea, buffer, regionSampling, grayscale, isProtected,
+                                  attachGainmap, captureResults, displayState, layers, layerFEs);
+ 
+         if (captureListener) {
+@@ -7525,7 +7525,7 @@ ftl::SharedFuture<FenceResult> SurfaceFlinger::captureScreenshotLegacy(
+ }
+ 
+ ftl::SharedFuture<FenceResult> SurfaceFlinger::renderScreenImpl(
+-        const RenderArea* renderArea, const std::shared_ptr<renderengine::ExternalTexture>& buffer,
++        std::shared_ptr<const RenderArea> renderArea, const std::shared_ptr<renderengine::ExternalTexture>& buffer,
+         bool regionSampling, bool grayscale, bool isProtected, bool attachGainmap,
+         ScreenCaptureResults& captureResults, std::optional<OutputCompositionState>& displayState,
+         std::vector<std::pair<Layer*, sp<LayerFE>>>& layers, std::vector<sp<LayerFE>>& layerFEs) {
+@@ -7637,7 +7637,7 @@ ftl::SharedFuture<FenceResult> SurfaceFlinger::renderScreenImpl(
+         std::shared_ptr<ScreenCaptureOutput> output = createScreenCaptureOutput(
+                 ScreenCaptureOutputArgs{.compositionEngine = *compositionEngine,
+                                         .colorProfile = colorProfile,
+-                                        .renderArea = *renderArea,
++                                        .renderArea = renderArea,
+                                         .layerStack = layerStack,
+                                         .buffer = std::move(buffer),
+                                         .sdrWhitePointNits = sdrWhitePointNits,
+diff --git a/services/surfaceflinger/SurfaceFlinger.h b/services/surfaceflinger/SurfaceFlinger.h
+index 1ccfdc9..df09178 100644
+--- a/services/surfaceflinger/SurfaceFlinger.h
++++ b/services/surfaceflinger/SurfaceFlinger.h
+@@ -887,7 +887,7 @@ private:
+             const sp<IScreenCaptureListener>&);
+ 
+     ftl::SharedFuture<FenceResult> renderScreenImpl(
+-            const RenderArea*, const std::shared_ptr<renderengine::ExternalTexture>&,
++            std::shared_ptr<const RenderArea>, const std::shared_ptr<renderengine::ExternalTexture>&,
+             bool regionSampling, bool grayscale, bool isProtected, bool attachGainmap,
+             ScreenCaptureResults&, std::optional<OutputCompositionState>& displayState,
+             std::vector<std::pair<Layer*, sp<LayerFE>>>& layers,

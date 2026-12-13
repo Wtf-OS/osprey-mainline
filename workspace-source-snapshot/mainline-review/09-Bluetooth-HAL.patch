@@ -1,0 +1,28 @@
+commit 121376f99d2f5a570c710d94a92c92d7363d8b19
+Author:     MrBoombastic <contact@amroz.xyz>
+AuthorDate: Fri Oct 9 02:20:38 2026 +0200
+Commit:     MrBoombastic <contact@amroz.xyz>
+CommitDate: Fri Oct 9 02:20:38 2026 +0200
+
+    fix(mainline): unblock HCI before opening Bluetooth
+    
+    Change-Id: I1f7e2719954078de55280ace69dfa7ff29200d2c
+---
+ bluetooth/aidl/default/net_bluetooth_mgmt.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/bluetooth/aidl/default/net_bluetooth_mgmt.cpp b/bluetooth/aidl/default/net_bluetooth_mgmt.cpp
+index 24693ef..ebcd0a9 100644
+--- a/bluetooth/aidl/default/net_bluetooth_mgmt.cpp
++++ b/bluetooth/aidl/default/net_bluetooth_mgmt.cpp
+@@ -259,8 +259,8 @@ int NetBluetoothMgmt::rfkill(int block) {
+ int NetBluetoothMgmt::openHci(int hci_interface) {
+   ALOGI("opening hci interface %d", hci_interface);
+ 
+-  // Block Bluetooth.
+-  rfkill(1);
++  // HCI_USER opens the controller itself; Linux rejects a blocked radio.
++  rfkill(0);
+ 
+   // Wait for the HCI interface to complete initialization or to come online.
+   int hci = waitHciDev(hci_interface);

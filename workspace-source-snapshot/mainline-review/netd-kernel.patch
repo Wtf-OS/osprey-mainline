@@ -1,0 +1,19 @@
+commit c8b6082adfc8719a73577d64a0b4c66dc27b3aa3
+Author:     MrBoombastic <contact@amroz.xyz>
+AuthorDate: Fri Oct 9 03:01:17 2026 +0200
+Commit:     MrBoombastic <contact@amroz.xyz>
+CommitDate: Fri Oct 9 03:01:17 2026 +0200
+
+    fix(mainline): enable netd policy and u32 matches
+---
+ arch/arm64/configs/osprey-android-netd.config | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/arm64/configs/osprey-android-netd.config b/arch/arm64/configs/osprey-android-netd.config
+new file mode 100644
+index 000000000..1e3f6d382
+--- /dev/null
++++ b/arch/arm64/configs/osprey-android-netd.config
+@@ -0,0 +1,2 @@
++CONFIG_NETFILTER_XT_MATCH_POLICY=m
++CONFIG_NETFILTER_XT_MATCH_U32=m

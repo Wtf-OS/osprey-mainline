@@ -1,0 +1,6 @@
+# Override crashing BPF libnetworkstats on 3.10 kernel (no bpffs maps).
+# Patched lib returns immediately from abortOnMismatch/bpfRegisterIface.
+
+on early-boot
+    mount none /system/etc/libnetworkstats.so /apex/com.android.tethering/lib/libnetworkstats.so bind
+    mount none /system/etc/libnetworkstats.so /apex/com.android.tethering@352090000/lib/libnetworkstats.so bind
