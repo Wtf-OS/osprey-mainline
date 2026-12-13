@@ -11,3 +11,5 @@ remove the original workspace based on this source snapshot alone.
 `../workspace-patches` records local changes in components without a Wtf-OS
 fork, with the original base commits in `bases.json`.
 `../workspace-local-manifests` records the active WSL local manifests.
+`../wsl-untracked-source` preserves local source backups and kernel artifact
+metadata that were outside Git in WSL.
